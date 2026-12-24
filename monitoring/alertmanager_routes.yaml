@@ -1,0 +1,220 @@
+# Alertmanager configuration - Meridian SAP S/4HANA -> Zetheta FinSight integration
+# Spec: docs/D6_Monitoring_Alerting_Specification_v1.md section 6.3 and 10
+# Runs as a 3-replica Alertmanager (kube-prometheus-stack) in EKS namespace "monitoring" (mer-int-prod, ap-south-1).
+# Secrets are mounted from AWS Secrets Manager via the Secrets Store CSI driver under /etc/alertmanager/secrets/.
+# Validate: amtool check-config monitoring/alertmanager_routes.yaml   (Alertmanager >= 0.26 for msteams_configs)
+#
+# Routing summary
+#   P1 -> PagerDuty (24x7) + Teams #int-ops + Nagios passive check
+#   P2 -> PagerDuty in business hours (09:00-19:00 IST Mon-Sat) ; always Teams #int-ops + email
+#   P3 -> ITSM ticket (email-to-ticket) + Teams
+#   P4 -> weekly email digest
+#   scope=finsight alerts are muted during FinSight maintenance (1st Sun 02:00-06:30 IST incl. 30 min drain)
+#   scope=sap alerts are muted during SAP maintenance (2nd/4th Sat 22:00 - Sun 06:30 IST)
+
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: email-smtp.ap-south-1.amazonaws.com:587
+  smtp_from: integration-alerts@meridian.local
+  smtp_auth_username: '{SES_SMTP_USERNAME}'   # SES SMTP IAM user name (not secret); password from file below
+  smtp_auth_password_file: /etc/alertmanager/secrets/ses-smtp-password
+  smtp_require_tls: true
+  pagerduty_url: https://events.pagerduty.com/v2/enqueue
+
+time_intervals:
+  - name: business-hours
+    time_intervals:
+      - weekdays: ['monday:saturday']
+        times:
+          - start_time: '09:00'
+            end_time: '19:00'
+        location: Asia/Kolkata
+  - name: finsight-maintenance
+    time_intervals:
+      - weekdays: ['sunday']
+        days_of_month: ['1:7']
+        times:
+          - start_time: '02:00'
+            end_time: '06:30'
+        location: Asia/Kolkata
+  - name: sap-maintenance
+    time_intervals:
+      # 2nd and 4th Saturday 22:00-24:00
+      - weekdays: ['saturday']
+        days_of_month: ['8:14', '22:28']
+        times:
+          - start_time: '22:00'
+            end_time: '24:00'
+        location: Asia/Kolkata
+      # following Sunday 00:00-06:30 (06:00 window end + 30 min catch-up grace)
+      - weekdays: ['sunday']
+        days_of_month: ['9:15', '23:29']
+        times:
+          - start_time: '00:00'
+            end_time: '06:30'
+        location: Asia/Kolkata
+
+route:
+  receiver: teams-int-ops
+  group_by: [alertname, alert_id, domain, company_code, tenant, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # ---------------- FinSight-scoped alerts (muted in FinSight maintenance) ----------------
+    - matchers: ['scope="finsight"']
+      routes:
+        - matchers: ['severity="P1"']
+          receiver: pagerduty-p1
+          group_wait: 10s
+          repeat_interval: 1h
+          mute_time_intervals: [finsight-maintenance]
+        - matchers: ['severity="P2"']
+          receiver: pagerduty-p2
+          active_time_intervals: [business-hours]
+          mute_time_intervals: [finsight-maintenance]
+          continue: true
+        - matchers: ['severity="P2"']
+          receiver: teams-email-p2
+          mute_time_intervals: [finsight-maintenance]
+        - matchers: ['severity="P3"']
+          receiver: ticket-p3
+          repeat_interval: 24h
+          mute_time_intervals: [finsight-maintenance]
+        - matchers: ['severity="P4"']
+          receiver: email-weekly-p4
+          group_interval: 24h
+          repeat_interval: 168h
+          mute_time_intervals: [finsight-maintenance]
+
+    # ---------------- SAP-scoped alerts (muted in SAP maintenance) ----------------
+    - matchers: ['scope="sap"']
+      routes:
+        - matchers: ['severity="P1"']
+          receiver: pagerduty-p1
+          group_wait: 10s
+          repeat_interval: 1h
+          mute_time_intervals: [sap-maintenance]
+        - matchers: ['severity="P2"']
+          receiver: pagerduty-p2
+          active_time_intervals: [business-hours]
+          mute_time_intervals: [sap-maintenance]
+          continue: true
+        - matchers: ['severity="P2"']
+          receiver: teams-email-p2
+          mute_time_intervals: [sap-maintenance]
+        - matchers: ['severity="P3"']
+          receiver: ticket-p3
+          repeat_interval: 24h
+          mute_time_intervals: [sap-maintenance]
+        - matchers: ['severity="P4"']
+          receiver: email-weekly-p4
+          group_interval: 24h
+          repeat_interval: 168h
+          mute_time_intervals: [sap-maintenance]
+
+    # ---------------- All other scopes (pipeline, platform, data) ----------------
+    - matchers: ['severity="P1"']
+      receiver: pagerduty-p1
+      group_wait: 10s
+      repeat_interval: 1h
+    - matchers: ['severity="P2"']
+      receiver: pagerduty-p2
+      active_time_intervals: [business-hours]
+      continue: true
+    - matchers: ['severity="P2"']
+      receiver: teams-email-p2
+    - matchers: ['severity="P3"']
+      receiver: ticket-p3
+      repeat_interval: 24h
+    - matchers: ['severity="P4"']
+      receiver: email-weekly-p4
+      group_interval: 24h
+      repeat_interval: 168h
+
+inhibit_rules:
+  # Kafka broker down explains consumer lag and error-rate spikes
+  - source_matchers: ['alert_id="ALR-017"']
+    target_matchers: ['alert_id=~"ALR-020|ALR-002|ALR-010"']
+  # SAP agent / DX link down explains ODP delta misses and freshness breaches
+  - source_matchers: ['alert_id="ALR-030"']
+    target_matchers: ['alert_id=~"ALR-006|ALR-009|ALR-010|ALR-033"']
+  # Pipeline RED for a domain suppresses the P3 freshness alert for the same domain
+  - source_matchers: ['alert_id="ALR-001"']
+    target_matchers: ['alert_id="ALR-009"']
+    equal: [domain]
+  # Breaking schema change halts a domain: suppress its RED/freshness duplicates
+  - source_matchers: ['alert_id="ALR-021"']
+    target_matchers: ['alert_id=~"ALR-001|ALR-009|ALR-033"']
+    equal: [domain]
+  # Control store down pauses loaders
+  - source_matchers: ['alert_id="ALR-028"']
+    target_matchers: ['alert_id=~"ALR-020|ALR-010|ALR-002"']
+  # A P1 suppresses lower severities of the same alert_id
+  - source_matchers: ['severity="P1"']
+    target_matchers: ['severity=~"P2|P3|P4"']
+    equal: [alert_id, domain]
+
+receivers:
+  - name: pagerduty-p1
+    pagerduty_configs:
+      - routing_key_file: /etc/alertmanager/secrets/pagerduty-mer-int-p1
+        severity: critical
+        description: '[{{ .CommonLabels.alert_id }}] {{ .CommonAnnotations.summary }}'
+        links:
+          - href: '{{ .CommonAnnotations.runbook_url }}'
+            text: Runbook (D8)
+        details:
+          alert_id: '{{ .CommonLabels.alert_id }}'
+          domain: '{{ .CommonLabels.domain }}'
+          automated_action: '{{ .CommonAnnotations.automated_action }}'
+    msteams_configs:
+      - webhook_url_file: /etc/alertmanager/secrets/teams-int-ops-webhook
+        send_resolved: true
+    webhook_configs:
+      # Bridge posts NRDP passive check results to the client's Nagios (service "MER-FinSight-Integration")
+      - url: http://nrdp-bridge.monitoring.svc.cluster.local:8080/alertmanager
+        send_resolved: true
+
+  - name: pagerduty-p2
+    pagerduty_configs:
+      - routing_key_file: /etc/alertmanager/secrets/pagerduty-mer-int-p2
+        severity: error
+        description: '[{{ .CommonLabels.alert_id }}] {{ .CommonAnnotations.summary }}'
+        links:
+          - href: '{{ .CommonAnnotations.runbook_url }}'
+            text: Runbook (D8)
+    webhook_configs:
+      - url: http://nrdp-bridge.monitoring.svc.cluster.local:8080/alertmanager
+        send_resolved: true
+
+  - name: teams-email-p2
+    msteams_configs:
+      - webhook_url_file: /etc/alertmanager/secrets/teams-int-ops-webhook
+        send_resolved: true
+    email_configs:
+      - to: int-oncall@zetheta.example, it-infra-integration@meridian.local
+        send_resolved: true
+
+  - name: ticket-p3
+    email_configs:
+      # Client ITSM email-to-ticket gateway (assignment group: Integration-FinSight)
+      - to: itsm-integration@meridian.local
+        send_resolved: false
+        headers:
+          Subject: '[P3][{{ .CommonLabels.alert_id }}] {{ .CommonAnnotations.summary }}'
+    msteams_configs:
+      - webhook_url_file: /etc/alertmanager/secrets/teams-int-ops-webhook
+        send_resolved: true
+
+  - name: email-weekly-p4
+    email_configs:
+      - to: integration-weekly-review@zetheta.example
+        send_resolved: false
+        headers:
+          Subject: '[P4][{{ .CommonLabels.alert_id }}] {{ .CommonAnnotations.summary }}'
+
+  - name: teams-int-ops
+    msteams_configs:
+      - webhook_url_file: /etc/alertmanager/secrets/teams-int-ops-webhook
+        send_resolved: true

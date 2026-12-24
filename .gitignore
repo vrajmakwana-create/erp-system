@@ -1,0 +1,14 @@
+﻿_reference/
+node_modules/
+__pycache__/
+.pytest_cache/
+*.tmp
+build/
+
+
+# simulation
+.env
+venv/
+reports/
+.pids
+

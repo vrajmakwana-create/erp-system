@@ -1,0 +1,82 @@
+# Spectral ruleset for Deliverable D2 (project 493560B)
+# Run: npx -y @stoplight/spectral-cli lint api/API_SAP_Source.yaml api/API_FinSight_Destination.yaml --ruleset api/.spectral.yaml
+extends: ["spectral:oas"]
+
+rules:
+  # Every operation must carry an endpoint ID from DESIGN_BASELINE (SRC-nnn / DST-nnn) or a supporting ID (SUP-nn).
+  fde-operation-endpoint-id:
+    description: Every operation must declare x-endpoint-id (SRC-nnn, DST-nnn or SUP-nn).
+    severity: error
+    given: "$.paths[*][get,put,post,patch,delete]"
+    then:
+      field: x-endpoint-id
+      function: pattern
+      functionOptions:
+        match: "^(SRC|DST)-0(0[1-9]|1[0-2])$|^SUP-0[1-9]$"
+
+  # The summary starts with the endpoint ID so catalogues, Postman and Swagger UI line up.
+  fde-summary-starts-with-endpoint-id:
+    description: Operation summary must start with the endpoint ID.
+    severity: warn
+    given: "$.paths[*][get,put,post,patch,delete].summary"
+    then:
+      function: pattern
+      functionOptions:
+        match: "^(SRC|DST)-\\d{3} |^SUP-\\d{2} "
+
+  fde-operation-id-camel-case:
+    description: operationId must be lowerCamelCase and start with the endpoint prefix (src001..., dst001..., sup01...).
+    severity: error
+    given: "$.paths[*][get,put,post,patch,delete].operationId"
+    then:
+      function: pattern
+      functionOptions:
+        match: "^(src|dst)\\d{3}[A-Z][A-Za-z0-9]+$|^sup\\d{2}[A-Z][A-Za-z0-9]+$"
+
+  # SAP source endpoints must document how they are extracted.
+  fde-source-extraction-block:
+    description: SAP source operations must document x-extraction (method, frequency, package size, blackout windows).
+    severity: error
+    given: "$.paths[?(@property.match(/_SRV\\//))].get"
+    then:
+      field: x-extraction
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          required: [method, frequency, packageSizeRows, maxParallelRequests, blackoutWindows, kafkaTopic]
+
+  # FinSight writes must be idempotent (A2.1) and traceable (baseline headers).
+  fde-write-requires-idempotency-and-trace-headers:
+    description: POST/PUT operations on FinSight tenant resources must accept Idempotency-Key, X-Correlation-ID, X-Batch-ID and X-Source-System.
+    severity: error
+    given: "$.paths[?(@property.match(/^\\/tenants\\//))][post,put]"
+    then:
+      field: parameters
+      function: schema
+      functionOptions:
+        schema:
+          type: array
+          allOf:
+            - contains: {type: object, required: [name], properties: {name: {const: Idempotency-Key}}}
+            - contains: {type: object, required: [name], properties: {name: {const: X-Correlation-ID}}}
+            - contains: {type: object, required: [name], properties: {name: {const: X-Batch-ID}}}
+            - contains: {type: object, required: [name], properties: {name: {const: X-Source-System}}}
+
+  # FinSight responses must advertise the rate-limit contract on 429.
+  fde-429-retry-after:
+    description: 429 responses must define the Retry-After header.
+    severity: error
+    given: "$.paths[*][*].responses['429']"
+    then:
+      field: headers.Retry-After
+      function: truthy
+
+  # Every FinSight tenant operation must declare OAuth scopes explicitly.
+  fde-finsight-operation-scopes:
+    description: FinSight tenant operations must declare per-operation OAuth2 scopes.
+    severity: error
+    given: "$.paths[?(@property.match(/^\\/tenants\\//))][get,put,post]"
+    then:
+      field: security
+      function: truthy

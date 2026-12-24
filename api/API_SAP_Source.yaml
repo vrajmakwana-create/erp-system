@@ -1,0 +1,4564 @@
+# Document ID: D2-API-SRC | Deliverable D2 (API Specification) | Project 493560B
+# Title: SAP S/4HANA Source API specification (SRC-001..SRC-012) | Version v1.0 | Project Day 4
+# Author: Vinet Kakadea | Status: Final for review | See docs/D2_API_Specification_v1.md
+openapi: '3.0.3'
+info:
+  title: Meridian SAP S/4HANA Source APIs (SRC-001..SRC-012)
+  version: '1.0.0'
+  description: |-
+    OData V2 services on SAP S/4HANA 2023 FPS02 (S4P, client 500) consumed by the **SAP Extraction Agent**
+    (Pune DC) for project 493560B. Each operation is one source endpoint (`x-endpoint-id`) and feeds the Kafka topic
+    named in `x-extraction.kafkaTopic`. Services are ODP-based OData services generated from extraction-enabled CDS views
+    (SEGW "Redefine > ODP Extraction"); services and CDS views with a Z prefix are custom to Meridian.
+
+    **Authentication.** Primary: X.509 client certificate (mutual TLS) for technical user `INT_FINSIGHT`, terminated at
+    the SAP Web Dispatcher and mapped to the user via certificate rule (CERTRULE). OpenAPI 3.0.3 has no `mutualTLS`
+    security scheme type, so the certificate is described in `x-transport-security` and modelled as the empty
+    security requirement `{}` (authenticated at the TLS layer). Fallback: HTTP Basic over TLS 1.3 (`sapBasicAuth`),
+    enabled only by a change request if certificate logon fails.
+
+    **Global extraction limits** (see `x-extraction-limits`): max 40 of SAP's 50 connections (OData + RFC sessions), max 4 parallel
+    requests per ODP provider, 50,000 rows per package, ODP delta at most once per 30 minutes per provider, blackout
+    01:00-04:30 IST and SAP maintenance 2nd/4th Saturday 22:00-06:00 IST.
+
+    Date fields are delivered as `Edm.String` in SAP internal format `YYYYMMDD` (CDS cast to CHAR 8) and amounts as
+    `Edm.Decimal` serialised as strings. Specification part of Deliverable D2 (`docs/D2_API_Specification_v1.md`).
+  contact:
+    name: Forward Deployed Engineer, Zetheta (Vinet Kakadea)
+    email: fde-integration@zetheta.com
+  license:
+    name: Proprietary - student project 493560B (Meridian / Zetheta, fictional)
+    url: https://www.zetheta.com/legal
+servers:
+- url: https://sapgw.meridian.local:44300/sap/opu/odata/sap
+  description: PRD - S4P client 500 (Pune DC, via SAP Web Dispatcher)
+- url: https://sapgw-qas.meridian.local:44300/sap/opu/odata/sap
+  description: QAS - S4Q client 300
+- url: https://sapgw-dev.meridian.local:44300/sap/opu/odata/sap
+  description: DEV - S4D client 100
+x-transport-security:
+  type: mutualTLS
+  tlsVersion: TLS 1.3 (TLS 1.2 accepted only if Web Dispatcher cannot negotiate 1.3)
+  clientCertificate: CN=INT_FINSIGHT, OU=Integration, O=Meridian Manufacturing Ltd, C=IN; issued by Meridian internal
+    CA; 1-year validity; private key in HashiCorp Vault / encrypted keystore on the agent VMs
+  userMapping: SAP certificate rule (transaction CERTRULE) maps subject CN to technical user INT_FINSIGHT (user
+    type System)
+  rotation: Renew 30 days before expiry; dual certificates mapped during overlap
+x-extraction-limits:
+  sapSessionBudget:
+    description: Bulkheads per D1 section 13.4. The agent global semaphore counts OData and RFC sessions together
+      and never exceeds 40.
+    sapMaximum: 50
+    integrationHardLimit: 40
+    headroom: 10
+    groups:
+    - group: GL (SRC-001)
+      odataSessions: 4
+      rfcSessions: 0
+    - group: AP, AR, Bank (SRC-002, SRC-003, SRC-010), 4 each
+      odataSessions: 12
+      rfcSessions: 0
+    - group: ML, PO, SO, Inventory (SRC-006, SRC-007, SRC-008, SRC-012), 2 each, staggered so max 4 concurrent
+      odataSessions: 4
+      rfcSessions: 0
+    - group: Tier 3 (SRC-004, SRC-005, SRC-009, SRC-011), 05:00 sequential
+      odataSessions: 4
+      rfcSessions: 4
+    - group: Recon totals job, on-demand backfill
+      odataSessions: 4
+      rfcSessions: 0
+    - group: Hierarchy reads (JCo) / reserve
+      odataSessions: 0
+      rfcSessions: 8
+    totals:
+      odataSessions: 28
+      rfcSessions: 12
+      all: 40
+  maxParallelRequestsPerProvider: 4
+  packageSizeRows: 50000
+  odpDeltaMinIntervalMinutes: 30
+  blackoutWindows:
+  - name: SAP nightly batch window
+    recurrence: daily
+    startIST: '01:00'
+    endIST: '04:30'
+    behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+  - name: SAP maintenance
+    recurrence: 2nd and 4th Saturday
+    startIST: '22:00'
+    endIST: 06:00 (Sunday)
+    behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+  bandwidthCapMbps:
+    business_hours_09_19_Mon_Sat: 100
+    other: 300
+  timeouts:
+    connectSeconds: 5
+    readSecondsPerPackage: 60
+tags:
+- name: General Ledger
+  description: SRC-001 - ACDOCA, BKPF, BSET
+- name: Accounts Payable
+  description: SRC-002 - BSIK, BSAK, BSEG, LFA1, LFC1, BSET
+- name: Accounts Receivable
+  description: SRC-003 - BSID, BSAD, BSEG, KNA1, KNC1, BSET
+- name: Cost Centre
+  description: SRC-004 - CSKS, CSKT, SETNODE, SETLEAF
+- name: Profit Centre
+  description: SRC-005 - CEPC, CEPCT, SETNODE, SETLEAF
+- name: Material Ledger
+  description: SRC-006 - CKMLCR, CKMLHD, MBEW
+- name: Purchase Orders
+  description: SRC-007 - EKKO, EKPO, EKET, PRCD_ELEMENTS
+- name: Sales Orders
+  description: SRC-008 - VBAK, VBAP, VBEP, PRCD_ELEMENTS
+- name: Fixed Assets
+  description: SRC-009 - ANLA, ANLZ, ANLP, ANLC
+- name: Bank Statements
+  description: SRC-010 - FEBKO, FEBEP, FEBRE
+- name: Budget vs Actual
+  description: SRC-011 - COSP, COSS
+- name: Inventory
+  description: SRC-012 - MARD, MATDOC, MBEW
+security:
+- {}
+- sapBasicAuth: []
+paths:
+  /ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem:
+    get:
+      tags:
+      - General Ledger
+      summary: SRC-001 Read Universal Journal line items (ODP delta)
+      description: |-
+        Extracts General Ledger line items from the Universal Journal (ACDOCA) joined with the accounting
+        document header (BKPF). Exposed by the custom extraction-enabled CDS wrapper `ZI_JOURNALENTRYITEM_ODP`
+        (custom, built on the released view `I_JournalEntryItem`) and published as ODP-based OData service
+        `ZFI_GL_JOURNALENTRY_ODP_SRV`. Leading ledger `0L` only. Field names follow the ACDOCA/BKPF technical names
+        used in Appendix A and the GL mapping (Appendix C, MAP-GL-001..012). `KOSTL` is an alias of ACDOCA-RCNTR.
+        Document-level GST amounts (`ZZ_*_HSL`) are derived from BSET in the CDS wrapper and repeated on each line.
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `RCLNT,RLDNR,RBUKRS,GJAHR,BELNR,DOCLN,BUZEI,BLART`. Example `$filter`: `RBUKRS eq 'MC01' and RLDNR eq '0L'`.
+      operationId: src001GetGeneralLedgerDelta
+      x-endpoint-id: SRC-001
+      x-target-endpoint: DST-001
+      x-extraction:
+        method: ODP_DELTA
+        odpContext: ABAP_CDS
+        odpName: ZI_JOURNALENTRYITEM_ODP
+        sourceObjects:
+        - ACDOCA
+        - BKPF
+        - BSET
+        frequency: every 30 min
+        schedule: HH:00 and HH:30 IST (offset +0 min)
+        freshnessTier: Tier 1
+        packageSizeRows: 50000
+        maxParallelRequests: 4
+        sapSessionQuota: 4
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.gl.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JournalEntryItemCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem(RLDNR='0L',RBUKRS='MC01',GJAHR='2025',BELNR='0100000123',DOCLN='000002')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem(RLDNR='0L',RBUKRS='MC01',GJAHR='2025',BELNR='0100000123',DOCLN='000002')
+                          type: ZFI_GL_JOURNALENTRY_ODP_SRV.JournalEntryItemType
+                        RCLNT: '500'
+                        RLDNR: 0L
+                        RBUKRS: MC01
+                        GJAHR: '2025'
+                        BELNR: '0100000123'
+                        DOCLN: '000002'
+                        BUZEI: '002'
+                        BLART: KR
+                        BUDAT: '20250415'
+                        BLDAT: '20250412'
+                        POPER: '001'
+                        MONAT: '01'
+                        RACCT: '0000610200'
+                        DRCRK: S
+                        KOART: S
+                        HSL: '100000.00'
+                        RHCUR: INR
+                        WSL: '100000.00'
+                        RWCUR: INR
+                        KSL: '100000.00'
+                        RKCUR: INR
+                        KOSTL: '0000110100'
+                        PRCTR: '0000101000'
+                        SEGMENT: MFG_AUTO
+                        KOKRS: MCCA
+                        WERKS: PL01
+                        BUPLA: MH01
+                        LIFNR: '0000300012'
+                        KUNNR: ''
+                        MWSKZ: G1
+                        KTOSL: ''
+                        SGTXT: Spindle repair - VMC-850 Pune
+                        XBLNR: SGEW/25-26/0871
+                        USNAM: AP_CLERK03
+                        TCODE: FB60
+                        STBLG: ''
+                        TIMESTAMP: '20250415050412'
+                        ZZ_CGST_HSL: '9000.00'
+                        ZZ_SGST_HSL: '9000.00'
+                        ZZ_IGST_HSL: '0.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem(RLDNR='0L',RBUKRS='MC01',GJAHR='2025',BELNR='0100000123',DOCLN='000003')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem(RLDNR='0L',RBUKRS='MC01',GJAHR='2025',BELNR='0100000123',DOCLN='000003')
+                          type: ZFI_GL_JOURNALENTRY_ODP_SRV.JournalEntryItemType
+                        RCLNT: '500'
+                        RLDNR: 0L
+                        RBUKRS: MC01
+                        GJAHR: '2025'
+                        BELNR: '0100000123'
+                        DOCLN: '000003'
+                        BUZEI: '003'
+                        BLART: KR
+                        BUDAT: '20250415'
+                        BLDAT: '20250412'
+                        POPER: '001'
+                        MONAT: '01'
+                        RACCT: '0000135110'
+                        DRCRK: S
+                        KOART: S
+                        HSL: '9000.00'
+                        RHCUR: INR
+                        WSL: '9000.00'
+                        RWCUR: INR
+                        KSL: '9000.00'
+                        RKCUR: INR
+                        KOSTL: ''
+                        PRCTR: '0000101000'
+                        SEGMENT: MFG_AUTO
+                        KOKRS: MCCA
+                        WERKS: PL01
+                        BUPLA: MH01
+                        LIFNR: '0000300012'
+                        KUNNR: ''
+                        MWSKZ: G1
+                        KTOSL: JIC
+                        SGTXT: CGST input 9% - SGEW/25-26/0871
+                        XBLNR: SGEW/25-26/0871
+                        USNAM: AP_CLERK03
+                        TCODE: FB60
+                        STBLG: ''
+                        TIMESTAMP: '20250415050412'
+                        ZZ_CGST_HSL: '9000.00'
+                        ZZ_SGST_HSL: '9000.00'
+                        ZZ_IGST_HSL: '0.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem(RLDNR='0L',RBUKRS='MC01',GJAHR='2025',BELNR='0100000123',DOCLN='000002')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem(RLDNR='0L',RBUKRS='MC01',GJAHR='2025',BELNR='0100000123',DOCLN='000002')
+                          type: ZFI_GL_JOURNALENTRY_ODP_SRV.JournalEntryItemType
+                        RCLNT: '500'
+                        RLDNR: 0L
+                        RBUKRS: MC01
+                        GJAHR: '2025'
+                        BELNR: '0100000123'
+                        DOCLN: '000002'
+                        BUZEI: '002'
+                        BLART: KR
+                        BUDAT: '20250415'
+                        BLDAT: '20250412'
+                        POPER: '001'
+                        MONAT: '01'
+                        RACCT: '0000610200'
+                        DRCRK: S
+                        KOART: S
+                        HSL: '100000.00'
+                        RHCUR: INR
+                        WSL: '100000.00'
+                        RWCUR: INR
+                        KSL: '100000.00'
+                        RKCUR: INR
+                        KOSTL: '0000110100'
+                        PRCTR: '0000101000'
+                        SEGMENT: MFG_AUTO
+                        KOKRS: MCCA
+                        WERKS: PL01
+                        BUPLA: MH01
+                        LIFNR: '0000300012'
+                        KUNNR: ''
+                        MWSKZ: G1
+                        KTOSL: ''
+                        SGTXT: Spindle repair - VMC-850 Pune
+                        XBLNR: SGEW/25-26/0871
+                        USNAM: AP_CLERK03
+                        TCODE: FB60
+                        STBLG: ''
+                        TIMESTAMP: '20250415050412'
+                        ZZ_CGST_HSL: '9000.00'
+                        ZZ_SGST_HSL: '9000.00'
+                        ZZ_IGST_HSL: '0.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZFI_AP_OPENITEM_ODP_SRV/FactsOfSupplierOpenItem:
+    get:
+      tags:
+      - Accounts Payable
+      summary: SRC-002 Read supplier open and cleared items (ODP delta)
+      description: |-
+        Supplier (vendor) line items with account type KOART = 'K' from `I_OperationalAcctgDocItem`, joined with
+        supplier general data (`I_Supplier` / LFA1) and company-code data (LFC1). In S/4HANA, BSIK/BSAK are
+        compatibility views over ACDOCA/BSEG; the custom wrapper `ZI_SUPPLIEROPENITEM_ODP` (custom) exposes their
+        field names. Clearing (AUGDT/AUGBL) arrives as an update (ODQ_CHANGEMODE = U).
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `BUKRS,LIFNR,GJAHR,BELNR,BUZEI,UMSKS,UMSKZ,AUGDT`. Example `$filter`: `BUKRS eq 'MC01'`.
+      operationId: src002GetSupplierOpenItemsDelta
+      x-endpoint-id: SRC-002
+      x-target-endpoint: DST-002
+      x-extraction:
+        method: ODP_DELTA
+        odpContext: ABAP_CDS
+        odpName: ZI_SUPPLIEROPENITEM_ODP
+        sourceObjects:
+        - BSIK
+        - BSAK
+        - BSEG
+        - LFA1
+        - LFC1
+        - BSET
+        frequency: every 30 min
+        schedule: HH:03 and HH:33 IST (offset +3 min)
+        freshnessTier: Tier 1
+        packageSizeRows: 50000
+        maxParallelRequests: 4
+        sapSessionQuota: 4
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.ap.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierOpenItemCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AP_OPENITEM_ODP_SRV/FactsOfSupplierOpenItem(BUKRS='MC01',LIFNR='0000300012',GJAHR='2025',BELNR='0100000123',BUZEI='001')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AP_OPENITEM_ODP_SRV/FactsOfSupplierOpenItem(BUKRS='MC01',LIFNR='0000300012',GJAHR='2025',BELNR='0100000123',BUZEI='001')
+                          type: ZFI_AP_OPENITEM_ODP_SRV.SupplierOpenItemType
+                        BUKRS: MC01
+                        LIFNR: '0000300012'
+                        GJAHR: '2025'
+                        BELNR: '0100000123'
+                        BUZEI: '001'
+                        UMSKS: ''
+                        UMSKZ: ''
+                        AUGDT: '00000000'
+                        AUGBL: ''
+                        ZUONR: '4500012001'
+                        BLART: KR
+                        BUDAT: '20250415'
+                        BLDAT: '20250412'
+                        ZFBDT: '20250412'
+                        ZTERM: Z030
+                        NETDT: '20250512'
+                        SHKZG: H
+                        DMBTR: '116000.00'
+                        HWAER: INR
+                        WRBTR: '116000.00'
+                        WAERS: INR
+                        QBSHB: '2000.00'
+                        XBLNR: SGEW/25-26/0871
+                        SGTXT: Spindle repair - VMC-850 Pune
+                        PRCTR: '0000101000'
+                        BUPLA: MH01
+                        MWSKZ: G1
+                        AKONT: '0000211000'
+                        NAME1: Shree Ganesh Engineering Works
+                        LAND1: IN
+                        ORT01: Pune
+                        KTOKK: ZDOM
+                        STCD3: 27AABCS1234F1Z5
+                        ZZ_ITEMSTATUS: O
+                        ZZ_CGST_HSL: '9000.00'
+                        ZZ_SGST_HSL: '9000.00'
+                        ZZ_IGST_HSL: '0.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AP_OPENITEM_ODP_SRV/FactsOfSupplierOpenItem?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AP_OPENITEM_ODP_SRV/FactsOfSupplierOpenItem(BUKRS='MC01',LIFNR='0000300012',GJAHR='2025',BELNR='0100000123',BUZEI='001')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AP_OPENITEM_ODP_SRV/FactsOfSupplierOpenItem(BUKRS='MC01',LIFNR='0000300012',GJAHR='2025',BELNR='0100000123',BUZEI='001')
+                          type: ZFI_AP_OPENITEM_ODP_SRV.SupplierOpenItemType
+                        BUKRS: MC01
+                        LIFNR: '0000300012'
+                        GJAHR: '2025'
+                        BELNR: '0100000123'
+                        BUZEI: '001'
+                        UMSKS: ''
+                        UMSKZ: ''
+                        AUGDT: '00000000'
+                        AUGBL: ''
+                        ZUONR: '4500012001'
+                        BLART: KR
+                        BUDAT: '20250415'
+                        BLDAT: '20250412'
+                        ZFBDT: '20250412'
+                        ZTERM: Z030
+                        NETDT: '20250512'
+                        SHKZG: H
+                        DMBTR: '116000.00'
+                        HWAER: INR
+                        WRBTR: '116000.00'
+                        WAERS: INR
+                        QBSHB: '2000.00'
+                        XBLNR: SGEW/25-26/0871
+                        SGTXT: Spindle repair - VMC-850 Pune
+                        PRCTR: '0000101000'
+                        BUPLA: MH01
+                        MWSKZ: G1
+                        AKONT: '0000211000'
+                        NAME1: Shree Ganesh Engineering Works
+                        LAND1: IN
+                        ORT01: Pune
+                        KTOKK: ZDOM
+                        STCD3: 27AABCS1234F1Z5
+                        ZZ_ITEMSTATUS: O
+                        ZZ_CGST_HSL: '9000.00'
+                        ZZ_SGST_HSL: '9000.00'
+                        ZZ_IGST_HSL: '0.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AP_OPENITEM_ODP_SRV/FactsOfSupplierOpenItem?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZFI_AR_OPENITEM_ODP_SRV/FactsOfCustomerOpenItem:
+    get:
+      tags:
+      - Accounts Receivable
+      summary: SRC-003 Read customer open and cleared items (ODP delta)
+      description: |-
+        Customer line items with KOART = 'D' from `I_OperationalAcctgDocItem`, joined with `I_Customer` (KNA1)
+        and company-code data (KNC1). BSID/BSAD names exposed by the custom wrapper `ZI_CUSTOMEROPENITEM_ODP` (custom).
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `BUKRS,KUNNR,GJAHR,BELNR,BUZEI,UMSKS,UMSKZ,AUGDT`. Example `$filter`: `BUKRS eq 'MC01'`.
+      operationId: src003GetCustomerOpenItemsDelta
+      x-endpoint-id: SRC-003
+      x-target-endpoint: DST-003
+      x-extraction:
+        method: ODP_DELTA
+        odpContext: ABAP_CDS
+        odpName: ZI_CUSTOMEROPENITEM_ODP
+        sourceObjects:
+        - BSID
+        - BSAD
+        - BSEG
+        - KNA1
+        - KNC1
+        - BSET
+        frequency: every 30 min
+        schedule: HH:06 and HH:36 IST (offset +6 min)
+        freshnessTier: Tier 1
+        packageSizeRows: 50000
+        maxParallelRequests: 4
+        sapSessionQuota: 4
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.ar.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerOpenItemCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AR_OPENITEM_ODP_SRV/FactsOfCustomerOpenItem(BUKRS='MC01',KUNNR='0000100045',GJAHR='2025',BELNR='0090000456',BUZEI='001')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AR_OPENITEM_ODP_SRV/FactsOfCustomerOpenItem(BUKRS='MC01',KUNNR='0000100045',GJAHR='2025',BELNR='0090000456',BUZEI='001')
+                          type: ZFI_AR_OPENITEM_ODP_SRV.CustomerOpenItemType
+                        BUKRS: MC01
+                        KUNNR: '0000100045'
+                        GJAHR: '2025'
+                        BELNR: '0090000456'
+                        BUZEI: '001'
+                        UMSKS: ''
+                        UMSKZ: ''
+                        AUGDT: '00000000'
+                        AUGBL: ''
+                        ZUONR: '0010004567'
+                        BLART: DR
+                        BUDAT: '20250415'
+                        BLDAT: '20250415'
+                        ZFBDT: '20250415'
+                        ZTERM: Z045
+                        NETDT: '20250530'
+                        SHKZG: S
+                        DMBTR: '590000.00'
+                        HWAER: INR
+                        WRBTR: '590000.00'
+                        WAERS: INR
+                        XBLNR: '9000012345'
+                        SGTXT: Gearbox A200 x 50 - SO 10004567
+                        PRCTR: '0000101000'
+                        BUPLA: MH01
+                        MWSKZ: O3
+                        MANST: '0'
+                        AKONT: '0000141000'
+                        NAME1: Deccan Auto Components Pvt Ltd
+                        LAND1: IN
+                        ORT01: Bengaluru
+                        KTOKD: ZDOM
+                        STCD3: 29AAFCD5678K1Z2
+                        ZZ_ITEMSTATUS: O
+                        ZZ_CGST_HSL: '0.00'
+                        ZZ_SGST_HSL: '0.00'
+                        ZZ_IGST_HSL: '90000.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AR_OPENITEM_ODP_SRV/FactsOfCustomerOpenItem?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AR_OPENITEM_ODP_SRV/FactsOfCustomerOpenItem(BUKRS='MC01',KUNNR='0000100045',GJAHR='2025',BELNR='0090000456',BUZEI='001')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AR_OPENITEM_ODP_SRV/FactsOfCustomerOpenItem(BUKRS='MC01',KUNNR='0000100045',GJAHR='2025',BELNR='0090000456',BUZEI='001')
+                          type: ZFI_AR_OPENITEM_ODP_SRV.CustomerOpenItemType
+                        BUKRS: MC01
+                        KUNNR: '0000100045'
+                        GJAHR: '2025'
+                        BELNR: '0090000456'
+                        BUZEI: '001'
+                        UMSKS: ''
+                        UMSKZ: ''
+                        AUGDT: '00000000'
+                        AUGBL: ''
+                        ZUONR: '0010004567'
+                        BLART: DR
+                        BUDAT: '20250415'
+                        BLDAT: '20250415'
+                        ZFBDT: '20250415'
+                        ZTERM: Z045
+                        NETDT: '20250530'
+                        SHKZG: S
+                        DMBTR: '590000.00'
+                        HWAER: INR
+                        WRBTR: '590000.00'
+                        WAERS: INR
+                        XBLNR: '9000012345'
+                        SGTXT: Gearbox A200 x 50 - SO 10004567
+                        PRCTR: '0000101000'
+                        BUPLA: MH01
+                        MWSKZ: O3
+                        MANST: '0'
+                        AKONT: '0000141000'
+                        NAME1: Deccan Auto Components Pvt Ltd
+                        LAND1: IN
+                        ORT01: Bengaluru
+                        KTOKD: ZDOM
+                        STCD3: 29AAFCD5678K1Z2
+                        ZZ_ITEMSTATUS: O
+                        ZZ_CGST_HSL: '0.00'
+                        ZZ_SGST_HSL: '0.00'
+                        ZZ_IGST_HSL: '90000.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_AR_OPENITEM_ODP_SRV/FactsOfCustomerOpenItem?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZCO_COSTCENTER_ODP_SRV/AttrOfCostCenter:
+    get:
+      tags:
+      - Cost Centre
+      summary: SRC-004 Read cost centre master, texts and hierarchy position (full/delta)
+      description: |-
+        Cost centre master (`I_CostCenter` / CSKS) with texts (`I_CostCenterText` / CSKT) and the flattened
+        standard hierarchy position (SETNODE/SETLEAF, set class 0101) from custom CDS `ZI_COSTCENTERHIER_ODP` (custom).
+        Daily in the 05:00 IST `tier3_daily` run (step 2, after profit centres): delta via ODP; a full load (no delta token, `Prefer` without `odata.track-changes`) is run
+        on the first business day of each month and on demand to re-baseline.
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `KOKRS,KOSTL,DATBI,DATAB,BUKRS,KOSAR,VERAK,KHINR`. Example `$filter`: `KOKRS eq 'MCCA' and BUKRS eq 'MC01'`.
+      operationId: src004GetCostCentres
+      x-endpoint-id: SRC-004
+      x-target-endpoint: DST-004
+      x-extraction:
+        method: ODP_DELTA_WITH_MONTHLY_FULL
+        odpContext: ABAP_CDS
+        odpName: ZI_COSTCENTERHIER_ODP
+        sourceObjects:
+        - CSKS
+        - CSKT
+        - SETNODE
+        - SETLEAF
+        frequency: daily + on demand
+        schedule: 05:00 IST DAG tier3_daily, step 2 of 4 (after SRC-005)
+        freshnessTier: Tier 3
+        packageSizeRows: 50000
+        maxParallelRequests: 4
+        sapSessionQuota: 4
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.costcentre.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+        jcoFallback: BAPI_COSTCENTERGROUP_GETDETAIL (RFC via SAP JCo, Tier 3 RFC quota) if hierarchy CDS is unavailable
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/SapLanguage'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostCenterCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_COSTCENTER_ODP_SRV/AttrOfCostCenter(KOKRS='MCCA',KOSTL='0000110100',DATBI='99991231')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_COSTCENTER_ODP_SRV/AttrOfCostCenter(KOKRS='MCCA',KOSTL='0000110100',DATBI='99991231')
+                          type: ZCO_COSTCENTER_ODP_SRV.CostCenterType
+                        KOKRS: MCCA
+                        KOSTL: '0000110100'
+                        DATBI: '99991231'
+                        DATAB: '20250401'
+                        BUKRS: MC01
+                        KOSAR: F
+                        VERAK: Rahul Patil
+                        KHINR: PL01_PROD
+                        PRCTR: '0000101000'
+                        WAERS: INR
+                        SPRAS: E
+                        KTEXT: PL01 Machining
+                        LTEXT: Pune plant - CNC machining shop
+                        ZZ_HIER_PATH: MCCA/MCCA_MC01/MCCA_PL01/PL01_PROD
+                        ZZ_HIER_LEVEL: 5
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_COSTCENTER_ODP_SRV/AttrOfCostCenter?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_COSTCENTER_ODP_SRV/AttrOfCostCenter(KOKRS='MCCA',KOSTL='0000110100',DATBI='99991231')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_COSTCENTER_ODP_SRV/AttrOfCostCenter(KOKRS='MCCA',KOSTL='0000110100',DATBI='99991231')
+                          type: ZCO_COSTCENTER_ODP_SRV.CostCenterType
+                        KOKRS: MCCA
+                        KOSTL: '0000110100'
+                        DATBI: '99991231'
+                        DATAB: '20250401'
+                        BUKRS: MC01
+                        KOSAR: F
+                        VERAK: Rahul Patil
+                        KHINR: PL01_PROD
+                        PRCTR: '0000101000'
+                        WAERS: INR
+                        SPRAS: E
+                        KTEXT: PL01 Machining
+                        LTEXT: Pune plant - CNC machining shop
+                        ZZ_HIER_PATH: MCCA/MCCA_MC01/MCCA_PL01/PL01_PROD
+                        ZZ_HIER_LEVEL: 5
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_COSTCENTER_ODP_SRV/AttrOfCostCenter?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZCO_PROFITCENTER_ODP_SRV/AttrOfProfitCenter:
+    get:
+      tags:
+      - Profit Centre
+      summary: SRC-005 Read profit centre master and texts (full/delta)
+      description: |-
+        Profit centre master (`I_ProfitCenter` / CEPC) with texts (`I_ProfitCenterText` / CEPCT) and flattened
+        standard hierarchy position from custom CDS `ZI_PROFITCENTERHIER_ODP` (custom). Loaded first in the 05:00 IST `tier3_daily` run, before cost centres (SRC-004).
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `KOKRS,PRCTR,DATBI,DATAB,BUKRS,SEGMENT,KHINR,VERAK`. Example `$filter`: `KOKRS eq 'MCCA'`.
+      operationId: src005GetProfitCentres
+      x-endpoint-id: SRC-005
+      x-target-endpoint: DST-005
+      x-extraction:
+        method: ODP_DELTA_WITH_MONTHLY_FULL
+        odpContext: ABAP_CDS
+        odpName: ZI_PROFITCENTERHIER_ODP
+        sourceObjects:
+        - CEPC
+        - CEPCT
+        - SETNODE
+        - SETLEAF
+        frequency: daily + on demand
+        schedule: 05:00 IST DAG tier3_daily, step 1 of 4
+        freshnessTier: Tier 3
+        packageSizeRows: 50000
+        maxParallelRequests: 4
+        sapSessionQuota: 4
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.profitcentre.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/SapLanguage'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfitCenterCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_PROFITCENTER_ODP_SRV/AttrOfProfitCenter(KOKRS='MCCA',PRCTR='0000101000',DATBI='99991231')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_PROFITCENTER_ODP_SRV/AttrOfProfitCenter(KOKRS='MCCA',PRCTR='0000101000',DATBI='99991231')
+                          type: ZCO_PROFITCENTER_ODP_SRV.ProfitCenterType
+                        KOKRS: MCCA
+                        PRCTR: '0000101000'
+                        DATBI: '99991231'
+                        DATAB: '20250401'
+                        BUKRS: MC01
+                        SEGMENT: MFG_AUTO
+                        KHINR: MCCA_MC01
+                        VERAK: Ananya Iyer
+                        SPRAS: E
+                        KTEXT: Pune Gearbox
+                        LTEXT: Pune plant - automotive gearbox business
+                        MCTXT: PUNE GEARBOX
+                        ZZ_HIER_PATH: MCCA/MCCA_MC01
+                        ZZ_HIER_LEVEL: 3
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_PROFITCENTER_ODP_SRV/AttrOfProfitCenter?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_PROFITCENTER_ODP_SRV/AttrOfProfitCenter(KOKRS='MCCA',PRCTR='0000101000',DATBI='99991231')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_PROFITCENTER_ODP_SRV/AttrOfProfitCenter(KOKRS='MCCA',PRCTR='0000101000',DATBI='99991231')
+                          type: ZCO_PROFITCENTER_ODP_SRV.ProfitCenterType
+                        KOKRS: MCCA
+                        PRCTR: '0000101000'
+                        DATBI: '99991231'
+                        DATAB: '20250401'
+                        BUKRS: MC01
+                        SEGMENT: MFG_AUTO
+                        KHINR: MCCA_MC01
+                        VERAK: Ananya Iyer
+                        SPRAS: E
+                        KTEXT: Pune Gearbox
+                        LTEXT: Pune plant - automotive gearbox business
+                        MCTXT: PUNE GEARBOX
+                        ZZ_HIER_PATH: MCCA/MCCA_MC01
+                        ZZ_HIER_LEVEL: 3
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_PROFITCENTER_ODP_SRV/AttrOfProfitCenter?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZCO_MATLEDGER_ODP_SRV/FactsOfMaterialLedgerValuation:
+    get:
+      tags:
+      - Material Ledger
+      summary: SRC-006 Read material ledger period valuation (ODP delta)
+      description: |-
+        Material ledger period records (CKMLCR prices/values per currency type, CKMLHD cost estimate number) with
+        valuation control data from MBEW, via custom CDS `ZI_MATLEDGERVALUATION_ODP` (custom). Currency type 10
+        (company code currency) only for FinSight.
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `KALNR,MATNR,BWKEY,BWTAR,BUKRS,BDATJ,POPER,CURTP`. Example `$filter`: `BUKRS eq 'MC01' and CURTP eq '10'`.
+      operationId: src006GetMaterialLedgerDelta
+      x-endpoint-id: SRC-006
+      x-target-endpoint: DST-006
+      x-extraction:
+        method: ODP_DELTA
+        odpContext: ABAP_CDS
+        odpName: ZI_MATLEDGERVALUATION_ODP
+        sourceObjects:
+        - CKMLCR
+        - CKMLHD
+        - MBEW
+        frequency: every 30 min
+        schedule: HH:12 and HH:42 IST (offset +12 min)
+        freshnessTier: Tier 2
+        packageSizeRows: 50000
+        maxParallelRequests: 2
+        sapSessionQuota: 2
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.matledger.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialLedgerValuationCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_MATLEDGER_ODP_SRV/FactsOfMaterialLedgerValuation(KALNR='000100004567',BDATJ='2025',POPER='001',CURTP='10')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_MATLEDGER_ODP_SRV/FactsOfMaterialLedgerValuation(KALNR='000100004567',BDATJ='2025',POPER='001',CURTP='10')
+                          type: ZCO_MATLEDGER_ODP_SRV.MaterialLedgerValuationType
+                        KALNR: '000100004567'
+                        MATNR: RM-STEEL-HR-2MM
+                        BWKEY: PL02
+                        BWTAR: ''
+                        BUKRS: MC01
+                        BDATJ: '2025'
+                        POPER: '001'
+                        CURTP: '10'
+                        WAERS: INR
+                        VPRSV: S
+                        STPRS: '64.50'
+                        PVPRS: '65.12'
+                        PEINH: '1'
+                        LBKUM: '48000.000'
+                        MEINS: KG
+                        SALK3: '3096000.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_MATLEDGER_ODP_SRV/FactsOfMaterialLedgerValuation?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_MATLEDGER_ODP_SRV/FactsOfMaterialLedgerValuation(KALNR='000100004567',BDATJ='2025',POPER='001',CURTP='10')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_MATLEDGER_ODP_SRV/FactsOfMaterialLedgerValuation(KALNR='000100004567',BDATJ='2025',POPER='001',CURTP='10')
+                          type: ZCO_MATLEDGER_ODP_SRV.MaterialLedgerValuationType
+                        KALNR: '000100004567'
+                        MATNR: RM-STEEL-HR-2MM
+                        BWKEY: PL02
+                        BWTAR: ''
+                        BUKRS: MC01
+                        BDATJ: '2025'
+                        POPER: '001'
+                        CURTP: '10'
+                        WAERS: INR
+                        VPRSV: S
+                        STPRS: '64.50'
+                        PVPRS: '65.12'
+                        PEINH: '1'
+                        LBKUM: '48000.000'
+                        MEINS: KG
+                        SALK3: '3096000.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_MATLEDGER_ODP_SRV/FactsOfMaterialLedgerValuation?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZMM_PURCHASEORDER_ODP_SRV/FactsOfPurchaseOrderItem:
+    get:
+      tags:
+      - Purchase Orders
+      summary: SRC-007 Read purchase order items with schedule summary (ODP delta)
+      description: |-
+        Purchase order header and item (`I_PurchaseOrderAPI01`, `I_PurchaseOrderItemAPI01`; EKKO/EKPO) with the first
+        schedule line date and goods-receipt quantity from EKET, via custom CDS `ZI_PURCHASEORDERITEM_ODP` (custom).
+        Estimated GST per item from the PO pricing conditions (JICG/JISG/JIIG/JIUG) is exposed as `ZZ_*_HSL`.
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `EBELN,EBELP,BUKRS,BSTYP,BSART,LIFNR,EKORG,EKGRP`. Example `$filter`: `BUKRS eq 'MC01'`.
+      operationId: src007GetPurchaseOrderItemsDelta
+      x-endpoint-id: SRC-007
+      x-target-endpoint: DST-007
+      x-extraction:
+        method: ODP_DELTA
+        odpContext: ABAP_CDS
+        odpName: ZI_PURCHASEORDERITEM_ODP
+        sourceObjects:
+        - EKKO
+        - EKPO
+        - EKET
+        - PRCD_ELEMENTS
+        frequency: every 30 min
+        schedule: HH:15 and HH:45 IST (offset +15 min)
+        freshnessTier: Tier 2
+        packageSizeRows: 50000
+        maxParallelRequests: 2
+        sapSessionQuota: 2
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.po.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrderItemCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_PURCHASEORDER_ODP_SRV/FactsOfPurchaseOrderItem(EBELN='4500012345',EBELP='00010')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_PURCHASEORDER_ODP_SRV/FactsOfPurchaseOrderItem(EBELN='4500012345',EBELP='00010')
+                          type: ZMM_PURCHASEORDER_ODP_SRV.PurchaseOrderItemType
+                        EBELN: '4500012345'
+                        EBELP: '00010'
+                        BUKRS: MC01
+                        BSTYP: F
+                        BSART: NB
+                        LIFNR: '0000300045'
+                        EKORG: MP01
+                        EKGRP: P01
+                        AEDAT: '20250414'
+                        ERNAM: PURCH01
+                        MATNR: RM-STEEL-HR-2MM
+                        TXZ01: HR steel sheet 2mm IS 2062 E250
+                        WERKS: PL02
+                        MENGE: '20000.000'
+                        MEINS: KG
+                        NETPR: '64.50'
+                        PEINH: '1'
+                        NETWR: '1290000.00'
+                        WAERS: INR
+                        MWSKZ: G1
+                        EINDT: '20250430'
+                        WEMNG: '0.000'
+                        LOEKZ: ''
+                        ELIKZ: ''
+                        ZZ_CGST_HSL: '116100.00'
+                        ZZ_SGST_HSL: '116100.00'
+                        ZZ_IGST_HSL: '0.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_PURCHASEORDER_ODP_SRV/FactsOfPurchaseOrderItem?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_PURCHASEORDER_ODP_SRV/FactsOfPurchaseOrderItem(EBELN='4500012345',EBELP='00010')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_PURCHASEORDER_ODP_SRV/FactsOfPurchaseOrderItem(EBELN='4500012345',EBELP='00010')
+                          type: ZMM_PURCHASEORDER_ODP_SRV.PurchaseOrderItemType
+                        EBELN: '4500012345'
+                        EBELP: '00010'
+                        BUKRS: MC01
+                        BSTYP: F
+                        BSART: NB
+                        LIFNR: '0000300045'
+                        EKORG: MP01
+                        EKGRP: P01
+                        AEDAT: '20250414'
+                        ERNAM: PURCH01
+                        MATNR: RM-STEEL-HR-2MM
+                        TXZ01: HR steel sheet 2mm IS 2062 E250
+                        WERKS: PL02
+                        MENGE: '20000.000'
+                        MEINS: KG
+                        NETPR: '64.50'
+                        PEINH: '1'
+                        NETWR: '1290000.00'
+                        WAERS: INR
+                        MWSKZ: G1
+                        EINDT: '20250430'
+                        WEMNG: '0.000'
+                        LOEKZ: ''
+                        ELIKZ: ''
+                        ZZ_CGST_HSL: '116100.00'
+                        ZZ_SGST_HSL: '116100.00'
+                        ZZ_IGST_HSL: '0.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_PURCHASEORDER_ODP_SRV/FactsOfPurchaseOrderItem?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZSD_SALESORDER_ODP_SRV/FactsOfSalesOrderItem:
+    get:
+      tags:
+      - Sales Orders
+      summary: SRC-008 Read sales order items with schedule summary (ODP delta)
+      description: |-
+        Sales order header and item (`I_SalesOrder`, `I_SalesOrderItem`; VBAK/VBAP) with first schedule line
+        (VBEP) via custom CDS `ZI_SALESORDERITEM_ODP` (custom). GST from pricing condition types JOCG/JOSG/JOIG/JOUG.
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `VBELN,POSNR,ERDAT,ERZET,ERNAM,AUART,VKORG,VTWEG`. Example `$filter`: `BUKRS_VF eq 'MC01'`.
+      operationId: src008GetSalesOrderItemsDelta
+      x-endpoint-id: SRC-008
+      x-target-endpoint: DST-008
+      x-extraction:
+        method: ODP_DELTA
+        odpContext: ABAP_CDS
+        odpName: ZI_SALESORDERITEM_ODP
+        sourceObjects:
+        - VBAK
+        - VBAP
+        - VBEP
+        - PRCD_ELEMENTS
+        frequency: every 30 min
+        schedule: HH:18 and HH:48 IST (offset +18 min)
+        freshnessTier: Tier 2
+        packageSizeRows: 50000
+        maxParallelRequests: 2
+        sapSessionQuota: 2
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.so.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SalesOrderItemCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZSD_SALESORDER_ODP_SRV/FactsOfSalesOrderItem(VBELN='0010004567',POSNR='000010')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZSD_SALESORDER_ODP_SRV/FactsOfSalesOrderItem(VBELN='0010004567',POSNR='000010')
+                          type: ZSD_SALESORDER_ODP_SRV.SalesOrderItemType
+                        VBELN: '0010004567'
+                        POSNR: '000010'
+                        ERDAT: '20250415'
+                        ERZET: '112045'
+                        ERNAM: SALES02
+                        AUART: ZOR
+                        VKORG: MS01
+                        VTWEG: '10'
+                        SPART: '00'
+                        KUNNR: '0000100045'
+                        BUKRS_VF: MC01
+                        MATNR: FG-GBX-A200
+                        ARKTX: Gearbox assembly A200
+                        WERKS: PL01
+                        KWMENG: '50.000'
+                        VRKME: EA
+                        NETWR: '500000.00'
+                        WAERK: INR
+                        MWSBP: '90000.00'
+                        EDATU: '20250505'
+                        BMENG: '50.000'
+                        ABGRU: ''
+                        GBSTA: A
+                        ZZ_CGST_HSL: '0.00'
+                        ZZ_SGST_HSL: '0.00'
+                        ZZ_IGST_HSL: '90000.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZSD_SALESORDER_ODP_SRV/FactsOfSalesOrderItem?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZSD_SALESORDER_ODP_SRV/FactsOfSalesOrderItem(VBELN='0010004567',POSNR='000010')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZSD_SALESORDER_ODP_SRV/FactsOfSalesOrderItem(VBELN='0010004567',POSNR='000010')
+                          type: ZSD_SALESORDER_ODP_SRV.SalesOrderItemType
+                        VBELN: '0010004567'
+                        POSNR: '000010'
+                        ERDAT: '20250415'
+                        ERZET: '112045'
+                        ERNAM: SALES02
+                        AUART: ZOR
+                        VKORG: MS01
+                        VTWEG: '10'
+                        SPART: '00'
+                        KUNNR: '0000100045'
+                        BUKRS_VF: MC01
+                        MATNR: FG-GBX-A200
+                        ARKTX: Gearbox assembly A200
+                        WERKS: PL01
+                        KWMENG: '50.000'
+                        VRKME: EA
+                        NETWR: '500000.00'
+                        WAERK: INR
+                        MWSBP: '90000.00'
+                        EDATU: '20250505'
+                        BMENG: '50.000'
+                        ABGRU: ''
+                        GBSTA: A
+                        ZZ_CGST_HSL: '0.00'
+                        ZZ_SGST_HSL: '0.00'
+                        ZZ_IGST_HSL: '90000.00'
+                        ZZ_UTGST_HSL: '0.00'
+                        ZZ_CESS_HSL: '0.00'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZSD_SALESORDER_ODP_SRV/FactsOfSalesOrderItem?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZFI_FIXEDASSET_ODP_SRV/FactsOfFixedAssetValue:
+    get:
+      tags:
+      - Fixed Assets
+      summary: SRC-009 Read fixed asset master and period values (daily delta)
+      description: |-
+        Asset master (`I_FixedAsset` / ANLA), time-dependent assignment (`I_FixedAssetAssgmt` / ANLZ) and period
+        values (ANLP; cumulative values from the ANLC compatibility view) for depreciation area 01, via custom CDS
+        `ZI_FIXEDASSETVALUE_ODP` (custom). Pulled once a day in the 05:00 IST `tier3_daily` run (step 3) using the ODP delta queue.
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `BUKRS,ANLN1,ANLN2,ANLKL,TXT50,AKTIV,DEAKT,ZUGDT`. Example `$filter`: `BUKRS eq 'MC01' and AFABE eq '01'`.
+      operationId: src009GetFixedAssetValuesDelta
+      x-endpoint-id: SRC-009
+      x-target-endpoint: DST-009
+      x-extraction:
+        method: ODP_DELTA_DAILY
+        odpContext: ABAP_CDS
+        odpName: ZI_FIXEDASSETVALUE_ODP
+        sourceObjects:
+        - ANLA
+        - ANLZ
+        - ANLP
+        - ANLC
+        frequency: daily + on demand
+        schedule: 05:00 IST DAG tier3_daily, step 3 of 4 (after SRC-004)
+        freshnessTier: Tier 3
+        packageSizeRows: 50000
+        maxParallelRequests: 4
+        sapSessionQuota: 4
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.fixedasset.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FixedAssetValueCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_FIXEDASSET_ODP_SRV/FactsOfFixedAssetValue(BUKRS='MC01',ANLN1='000010000123',ANLN2='0000',AFABE='01',GJAHR='2025',PERAF='001')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_FIXEDASSET_ODP_SRV/FactsOfFixedAssetValue(BUKRS='MC01',ANLN1='000010000123',ANLN2='0000',AFABE='01',GJAHR='2025',PERAF='001')
+                          type: ZFI_FIXEDASSET_ODP_SRV.FixedAssetValueType
+                        BUKRS: MC01
+                        ANLN1: '000010000123'
+                        ANLN2: '0000'
+                        ANLKL: '3000'
+                        TXT50: CNC vertical machining centre VMC-850
+                        AKTIV: '20230715'
+                        DEAKT: '00000000'
+                        ZUGDT: '20230715'
+                        KOSTL: '0000110100'
+                        PRCTR: '0000101000'
+                        WERKS: PL01
+                        AFABE: '01'
+                        GJAHR: '2025'
+                        PERAF: '001'
+                        WAERS: INR
+                        KANSW: '8500000.00'
+                        KNAFA: '-1275000.00'
+                        NAFAZ: '-70833.33'
+                        ZZ_NBV: '7154166.67'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_FIXEDASSET_ODP_SRV/FactsOfFixedAssetValue?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_FIXEDASSET_ODP_SRV/FactsOfFixedAssetValue(BUKRS='MC01',ANLN1='000010000123',ANLN2='0000',AFABE='01',GJAHR='2025',PERAF='001')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_FIXEDASSET_ODP_SRV/FactsOfFixedAssetValue(BUKRS='MC01',ANLN1='000010000123',ANLN2='0000',AFABE='01',GJAHR='2025',PERAF='001')
+                          type: ZFI_FIXEDASSET_ODP_SRV.FixedAssetValueType
+                        BUKRS: MC01
+                        ANLN1: '000010000123'
+                        ANLN2: '0000'
+                        ANLKL: '3000'
+                        TXT50: CNC vertical machining centre VMC-850
+                        AKTIV: '20230715'
+                        DEAKT: '00000000'
+                        ZUGDT: '20230715'
+                        KOSTL: '0000110100'
+                        PRCTR: '0000101000'
+                        WERKS: PL01
+                        AFABE: '01'
+                        GJAHR: '2025'
+                        PERAF: '001'
+                        WAERS: INR
+                        KANSW: '8500000.00'
+                        KNAFA: '-1275000.00'
+                        NAFAZ: '-70833.33'
+                        ZZ_NBV: '7154166.67'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_FIXEDASSET_ODP_SRV/FactsOfFixedAssetValue?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZFI_BANKSTATEMENT_ODP_SRV/FactsOfBankStatementItem:
+    get:
+      tags:
+      - Bank Statements
+      summary: SRC-010 Read electronic bank statement items (ODP delta)
+      description: |-
+        Electronic bank statement header (FEBKO) and line items (FEBEP) via custom CDS `Z_C_BANKSTATEMENTITEM`
+        (custom). Bank account numbers are extracted in clear and masked by the Transformation Engine before Kafka
+        `finsight.ready.bank.v1` (only the last 4 digits leave the transformation layer).
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `KUKEY,ESNUM,BUKRS,HBKID,HKTID,KTONR,AZNUM,AZDAT`. Example `$filter`: `BUKRS eq 'MC01'`.
+      operationId: src010GetBankStatementItemsDelta
+      x-endpoint-id: SRC-010
+      x-target-endpoint: DST-010
+      x-extraction:
+        method: ODP_DELTA
+        odpContext: ABAP_CDS
+        odpName: Z_C_BANKSTATEMENTITEM
+        sourceObjects:
+        - FEBKO
+        - FEBEP
+        - FEBRE
+        frequency: every 30 min
+        schedule: HH:09 and HH:39 IST (offset +9 min)
+        freshnessTier: Tier 1
+        packageSizeRows: 50000
+        maxParallelRequests: 4
+        sapSessionQuota: 4
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.bank.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankStatementItemCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_BANKSTATEMENT_ODP_SRV/FactsOfBankStatementItem(KUKEY='00004711',ESNUM='00001')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_BANKSTATEMENT_ODP_SRV/FactsOfBankStatementItem(KUKEY='00004711',ESNUM='00001')
+                          type: ZFI_BANKSTATEMENT_ODP_SRV.BankStatementItemType
+                        KUKEY: '00004711'
+                        ESNUM: '00001'
+                        BUKRS: MC01
+                        HBKID: HDFC1
+                        HKTID: CA001
+                        KTONR: '50200012344521'
+                        AZNUM: '00087'
+                        AZDAT: '20250415'
+                        WAERS: INR
+                        SSBTR: '25000000.00'
+                        ESBTR: '24525000.00'
+                        VALUT: '20250415'
+                        BUDAT: '20250415'
+                        KWBTR: '116000.00'
+                        EPVOZ: S
+                        VGEXT: NEFT
+                        VGINT: Z001
+                        VB1OK: X
+                        BELNR: '1500000234'
+                        GJAHR: '2025'
+                        ZZ_BANK_REFERENCE: HDFCN52025041598765432
+                        ZZ_PARTNER_NAME: SHREE GANESH ENGINEERING WORKS
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_BANKSTATEMENT_ODP_SRV/FactsOfBankStatementItem?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_BANKSTATEMENT_ODP_SRV/FactsOfBankStatementItem(KUKEY='00004711',ESNUM='00001')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_BANKSTATEMENT_ODP_SRV/FactsOfBankStatementItem(KUKEY='00004711',ESNUM='00001')
+                          type: ZFI_BANKSTATEMENT_ODP_SRV.BankStatementItemType
+                        KUKEY: '00004711'
+                        ESNUM: '00001'
+                        BUKRS: MC01
+                        HBKID: HDFC1
+                        HKTID: CA001
+                        KTONR: '50200012344521'
+                        AZNUM: '00087'
+                        AZDAT: '20250415'
+                        WAERS: INR
+                        SSBTR: '25000000.00'
+                        ESBTR: '24525000.00'
+                        VALUT: '20250415'
+                        BUDAT: '20250415'
+                        KWBTR: '116000.00'
+                        EPVOZ: S
+                        VGEXT: NEFT
+                        VGINT: Z001
+                        VB1OK: X
+                        BELNR: '1500000234'
+                        GJAHR: '2025'
+                        ZZ_BANK_REFERENCE: HDFCN52025041598765432
+                        ZZ_PARTNER_NAME: SHREE GANESH ENGINEERING WORKS
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZFI_BANKSTATEMENT_ODP_SRV/FactsOfBankStatementItem?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZCO_BUDGETACTUAL_SRV/FactsOfCOBudgetActual:
+    get:
+      tags:
+      - Budget vs Actual
+      summary: SRC-011 Read CO plan and actual totals per period (full)
+      description: |-
+        CO totals for plan (VERSN 000, WRTTP 01) and actual (WRTTP 04) from COSP (external) and COSS (internal)
+        via custom CDS `Z_C_COBUDGETACTUAL` (custom). In S/4HANA COSP/COSS are compatibility views; the CDS unpivots
+        WKG001-WKG016 into one row per period (`PERIO`). Full extraction for the current fiscal year every day in the 05:00 IST `tier3_daily` run (step 4); no delta queue (FinSight replaces the fiscal-year slice per cost centre).
+
+        Example `$select`: `KOKRS,LEDNR,OBJNR,BUKRS,KOSTL,GJAHR,PERIO,WRTTP`. Example `$filter`: `KOKRS eq 'MCCA' and BUKRS eq 'MC01' and GJAHR eq '2025'`.
+      operationId: src011GetBudgetActualFull
+      x-endpoint-id: SRC-011
+      x-target-endpoint: DST-011
+      x-extraction:
+        method: FULL
+        odpContext: ABAP_CDS
+        odpName: Z_C_COBUDGETACTUAL
+        sourceObjects:
+        - COSP
+        - COSS
+        frequency: daily + on demand
+        schedule: 05:00 IST DAG tier3_daily, step 4 of 4 (after SRC-009)
+        freshnessTier: Tier 3
+        packageSizeRows: 50000
+        maxParallelRequests: 4
+        sapSessionQuota: 4
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.budget.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/COBudgetActualCollection'
+              examples:
+                fullPage:
+                  summary: Full extraction - page with next link
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_BUDGETACTUAL_SRV/FactsOfCOBudgetActual(OBJNR='KSMCCA0000110100',GJAHR='2025',PERIO='001',WRTTP='01',VERSN='000',KSTAR='0000610200')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_BUDGETACTUAL_SRV/FactsOfCOBudgetActual(OBJNR='KSMCCA0000110100',GJAHR='2025',PERIO='001',WRTTP='01',VERSN='000',KSTAR='0000610200')
+                          type: ZCO_BUDGETACTUAL_SRV.COBudgetActualType
+                        KOKRS: MCCA
+                        LEDNR: '00'
+                        OBJNR: KSMCCA0000110100
+                        BUKRS: MC01
+                        KOSTL: '0000110100'
+                        GJAHR: '2025'
+                        PERIO: '001'
+                        WRTTP: '01'
+                        VERSN: '000'
+                        KSTAR: '0000610200'
+                        WKG: '125000.00'
+                        ZZ_KWAER: INR
+                        ZZ_SOURCE: COSP
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_BUDGETACTUAL_SRV/FactsOfCOBudgetActual(OBJNR='KSMCCA0000110100',GJAHR='2025',PERIO='001',WRTTP='04',VERSN='000',KSTAR='0000610200')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_BUDGETACTUAL_SRV/FactsOfCOBudgetActual(OBJNR='KSMCCA0000110100',GJAHR='2025',PERIO='001',WRTTP='04',VERSN='000',KSTAR='0000610200')
+                          type: ZCO_BUDGETACTUAL_SRV.COBudgetActualType
+                        KOKRS: MCCA
+                        LEDNR: '00'
+                        OBJNR: KSMCCA0000110100
+                        BUKRS: MC01
+                        KOSTL: '0000110100'
+                        GJAHR: '2025'
+                        PERIO: '001'
+                        WRTTP: '04'
+                        VERSN: '000'
+                        KSTAR: '0000610200'
+                        WKG: '100000.00'
+                        ZZ_KWAER: INR
+                        ZZ_SOURCE: COSP
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZCO_BUDGETACTUAL_SRV/FactsOfCOBudgetActual?$filter=KOKRS%20eq%20'MCCA'%20and%20BUKRS%20eq%20'MC01'%20and%20GJAHR%20eq%20'2025'&$skiptoken='50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /ZMM_INVENTORY_ODP_SRV/FactsOfMaterialStock:
+    get:
+      tags:
+      - Inventory
+      summary: SRC-012 Read stock by plant and storage location (ODP delta)
+      description: |-
+        Stock quantities by storage location (`I_MaterialStock`; MARD is a compatibility view over MATDOC in
+        S/4HANA) with valuation data from MBEW, via custom CDS `ZI_MATERIALSTOCK_ODP` (custom).
+
+        **Delta protocol (ODP):** (1) initial request with `$filter` and `Prefer: odata.track-changes` returns the full
+        image page by page (`__next` / `$skiptoken`) and, on the last page, `__delta`; (2) every later run calls
+        `?!deltatoken='<token>'` only (the filter is fixed by the subscription); (3) the token from the last page is
+        committed to `integration_control.delta_token` only after all pages are published to Kafka, so a failed run
+        repeats the same delta request (ODP repeat delta).
+
+        Example `$select`: `MATNR,WERKS,LGORT,BUKRS,LABST,INSME,SPEME,RETME`. Example `$filter`: `BUKRS eq 'MC01'`.
+      operationId: src012GetInventoryStockDelta
+      x-endpoint-id: SRC-012
+      x-target-endpoint: DST-012
+      x-extraction:
+        method: ODP_DELTA
+        odpContext: ABAP_CDS
+        odpName: ZI_MATERIALSTOCK_ODP
+        sourceObjects:
+        - MARD
+        - MATDOC
+        - MBEW
+        frequency: every 30 min
+        schedule: HH:21 and HH:51 IST (offset +21 min)
+        freshnessTier: Tier 2
+        packageSizeRows: 50000
+        maxParallelRequests: 2
+        sapSessionQuota: 2
+        requestTimeoutSeconds: 60
+        kafkaTopic: sap.raw.inventory.v1
+        blackoutWindows:
+        - name: SAP nightly batch window
+          recurrence: daily
+          startIST: '01:00'
+          endIST: '04:30'
+          behaviour: No extraction scheduled; ODP pollers paused; backlog catch-up starts 04:45 IST.
+        - name: SAP maintenance
+          recurrence: 2nd and 4th Saturday
+          startIST: '22:00'
+          endIST: 06:00 (Sunday)
+          behaviour: Scheduler maintenance calendar auto-pauses all SAP extraction.
+        bandwidthCapMbps:
+          business_hours_09_19_Mon_Sat: 100
+          other: 300
+        compression: 'gzip (Accept-Encoding: gzip)'
+      security:
+      - {}
+      - sapBasicAuth: []
+      parameters:
+      - $ref: '#/components/parameters/SapClient'
+      - $ref: '#/components/parameters/ODataFilter'
+      - $ref: '#/components/parameters/ODataSelect'
+      - $ref: '#/components/parameters/ODataTop'
+      - $ref: '#/components/parameters/ODataSkipToken'
+      - $ref: '#/components/parameters/ODataDeltaToken'
+      - $ref: '#/components/parameters/ODataFormat'
+      - $ref: '#/components/parameters/ODataInlineCount'
+      - $ref: '#/components/parameters/Prefer'
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of entities (max 50,000 rows per page).
+          headers:
+            sap-message:
+              $ref: '#/components/headers/SapMessage'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialStockCollection'
+              examples:
+                deltaPage:
+                  summary: Delta request - last page (returns next delta link)
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_INVENTORY_ODP_SRV/FactsOfMaterialStock(MATNR='FG-GBX-A200',WERKS='PL01',LGORT='FG01')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_INVENTORY_ODP_SRV/FactsOfMaterialStock(MATNR='FG-GBX-A200',WERKS='PL01',LGORT='FG01')
+                          type: ZMM_INVENTORY_ODP_SRV.MaterialStockType
+                        MATNR: FG-GBX-A200
+                        WERKS: PL01
+                        LGORT: FG01
+                        BUKRS: MC01
+                        LABST: '320.000'
+                        INSME: '12.000'
+                        SPEME: '3.000'
+                        RETME: '0.000'
+                        UMLME: '0.000'
+                        MEINS: EA
+                        BWKEY: PL01
+                        VPRSV: S
+                        STPRS: '7800.00'
+                        VERPR: '0.00'
+                        PEINH: '1'
+                        WAERS: INR
+                        ZZ_SNAPSHOT_TS: '20250415050000'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __delta: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_INVENTORY_ODP_SRV/FactsOfMaterialStock?!deltatoken='D20250415053000_000018735'
+                initialFirstPage:
+                  summary: Initial (full + delta init) request - first of several pages
+                  value:
+                    d:
+                      results:
+                      - __metadata:
+                          id: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_INVENTORY_ODP_SRV/FactsOfMaterialStock(MATNR='FG-GBX-A200',WERKS='PL01',LGORT='FG01')
+                          uri: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_INVENTORY_ODP_SRV/FactsOfMaterialStock(MATNR='FG-GBX-A200',WERKS='PL01',LGORT='FG01')
+                          type: ZMM_INVENTORY_ODP_SRV.MaterialStockType
+                        MATNR: FG-GBX-A200
+                        WERKS: PL01
+                        LGORT: FG01
+                        BUKRS: MC01
+                        LABST: '320.000'
+                        INSME: '12.000'
+                        SPEME: '3.000'
+                        RETME: '0.000'
+                        UMLME: '0.000'
+                        MEINS: EA
+                        BWKEY: PL01
+                        VPRSV: S
+                        STPRS: '7800.00'
+                        VERPR: '0.00'
+                        PEINH: '1'
+                        WAERS: INR
+                        ZZ_SNAPSHOT_TS: '20250415050000'
+                        ODQ_CHANGEMODE: C
+                        ODQ_ENTITYCNTR: 1
+                      __next: https://sapgw.meridian.local:44300/sap/opu/odata/sap/ZMM_INVENTORY_ODP_SRV/FactsOfMaterialStock?$skiptoken='D20250401000000_000000001_50000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  securitySchemes:
+    sapBasicAuth:
+      type: http
+      scheme: basic
+      description: 'Fallback only: technical user INT_FINSIGHT over TLS 1.3. Primary authentication is the X.509
+        client certificate (see x-transport-security).'
+  parameters:
+    SapClient:
+      name: sap-client
+      in: query
+      required: true
+      description: 'SAP client: 100 (DEV S4D), 300 (QAS S4Q), 500 (PRD S4P).'
+      schema:
+        type: string
+        enum:
+        - '100'
+        - '300'
+        - '500'
+      example: '500'
+    ODataFilter:
+      name: $filter
+      in: query
+      required: false
+      description: OData filter. Allowed on full and initial delta requests only; ignored/rejected with !deltatoken.
+      schema:
+        type: string
+      example: RBUKRS eq 'MC01' and RLDNR eq '0L'
+    ODataSelect:
+      name: $select
+      in: query
+      required: false
+      description: Comma-separated field list to reduce payload size.
+      schema:
+        type: string
+      example: RBUKRS,GJAHR,BELNR,DOCLN,RACCT,HSL,RHCUR
+    ODataTop:
+      name: $top
+      in: query
+      required: false
+      description: Maximum rows (used for smoke tests; production paging uses server-driven $skiptoken).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50000
+      example: 100
+    ODataSkipToken:
+      name: $skiptoken
+      in: query
+      required: false
+      description: Server-driven paging token, taken unchanged from `__next`.
+      schema:
+        type: string
+      example: '''D20250401000000_000000001_50000'''
+    ODataDeltaToken:
+      name: '!deltatoken'
+      in: query
+      required: false
+      description: ODP delta token from the previous `__delta` link, including quotes.
+      schema:
+        type: string
+        pattern: ^'D\d{14}_\d{9}'$
+      example: '''D20250415050000_000018734'''
+    ODataFormat:
+      name: $format
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+        - json
+        default: json
+      example: json
+    ODataInlineCount:
+      name: $inlinecount
+      in: query
+      required: false
+      description: Use `allpages` on full loads to record the expected row count for reconciliation.
+      schema:
+        type: string
+        enum:
+        - allpages
+        - none
+      example: allpages
+    SapLanguage:
+      name: sap-language
+      in: query
+      required: false
+      description: Language for text fields.
+      schema:
+        type: string
+        enum:
+        - EN
+      example: EN
+    Prefer:
+      name: Prefer
+      in: header
+      required: false
+      description: '`odata.track-changes` on the initial delta request (creates the ODP subscription); `odata.maxpagesize=50000`
+        sets the package size.'
+      schema:
+        type: string
+      example: odata.track-changes, odata.maxpagesize=50000
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: true
+      description: UUID v4 created by the Extraction Agent per extraction run; logged by Web Dispatcher and propagated
+        end-to-end.
+      schema:
+        type: string
+        format: uuid
+      example: 3f0c9a52-7d1e-4b8a-9a43-2c6b1f0e8d71
+  headers:
+    SapMessage:
+      description: Optional SAP business message (JSON) returned by Gateway.
+      schema:
+        type: string
+    RetryAfter:
+      description: Seconds until retry is sensible (set by Web Dispatcher maintenance page if configured).
+      schema:
+        type: integer
+        minimum: 0
+      example: 3600
+  responses:
+    BadRequest:
+      description: Invalid query option, filter or delta token (CLS-PRM-02; invalid/expired delta token triggers
+        re-initialisation runbook).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ODataError'
+          examples:
+            invalidFilter:
+              summary: Invalid $filter
+              value:
+                error:
+                  code: /IWBEP/CM_MGW_RT/022
+                  message:
+                    lang: en
+                    value: 'Invalid filter expression: ''RBUKRS eq MC01'''
+                  innererror:
+                    application:
+                      component_id: FI-GL
+                      service_namespace: /SAP/
+                      service_id: ZFI_GL_JOURNALENTRY_ODP_SRV
+                      service_version: '0001'
+                    transactionid: 5A1B2C3D4E5F60718293A4B5C6D7E8F9
+                    timestamp: '20250415053012.1234560'
+                    Error_Resolution:
+                      SAP_Transaction: Run transaction /IWFND/ERROR_LOG on SAP Gateway hub system and search for
+                        entries with the timestamp above for more details
+                      SAP_Note: See SAP Note 1797736 for error analysis (https://service.sap.com/sap/support/notes/1797736)
+                    errordetails: []
+            invalidDeltaToken:
+              summary: Delta token unknown or subscription terminated
+              value:
+                error:
+                  code: ODQ/046
+                  message:
+                    lang: en
+                    value: Delta token 'D20250415053000_000018735' is not valid for subscriber INT_FINSIGHT
+                  innererror:
+                    application:
+                      component_id: FI-GL
+                      service_namespace: /SAP/
+                      service_id: ZFI_GL_JOURNALENTRY_ODP_SRV
+                      service_version: '0001'
+                    transactionid: 5A1B2C3D4E5F60718293A4B5C6D7E8F9
+                    timestamp: '20250415053012.1234560'
+                    Error_Resolution:
+                      SAP_Transaction: Run transaction /IWFND/ERROR_LOG on SAP Gateway hub system and search for
+                        entries with the timestamp above for more details
+                      SAP_Note: See SAP Note 1797736 for error analysis (https://service.sap.com/sap/support/notes/1797736)
+                    errordetails: []
+    Unauthorized:
+      description: Client certificate not mapped to a user or Basic credentials invalid (CLS-PRM-01).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ODataError'
+          examples:
+            noLogon:
+              summary: Logon failed
+              value:
+                error:
+                  code: /IWFND/CM_CONSUMER/101
+                  message:
+                    lang: en
+                    value: Logon failed for user INT_FINSIGHT
+                  innererror:
+                    application:
+                      component_id: FI-GL
+                      service_namespace: /SAP/
+                      service_id: ZFI_GL_JOURNALENTRY_ODP_SRV
+                      service_version: '0001'
+                    transactionid: 5A1B2C3D4E5F60718293A4B5C6D7E8F9
+                    timestamp: '20250415053012.1234560'
+                    Error_Resolution:
+                      SAP_Transaction: Run transaction /IWFND/ERROR_LOG on SAP Gateway hub system and search for
+                        entries with the timestamp above for more details
+                      SAP_Note: See SAP Note 1797736 for error analysis (https://service.sap.com/sap/support/notes/1797736)
+                    errordetails: []
+    Forbidden:
+      description: Technical user lacks authorisation (S_SERVICE / S_RS_ODP / object authorisation) (CLS-PRM-01).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ODataError'
+          examples:
+            noAuth:
+              summary: Missing authorisation
+              value:
+                error:
+                  code: /IWFND/CM_MGW/003
+                  message:
+                    lang: en
+                    value: No authorization to access service 'ZFI_GL_JOURNALENTRY_ODP_SRV_0001'
+                  innererror:
+                    application:
+                      component_id: FI-GL
+                      service_namespace: /SAP/
+                      service_id: ZFI_GL_JOURNALENTRY_ODP_SRV
+                      service_version: '0001'
+                    transactionid: 5A1B2C3D4E5F60718293A4B5C6D7E8F9
+                    timestamp: '20250415053012.1234560'
+                    Error_Resolution:
+                      SAP_Transaction: Run transaction /IWFND/ERROR_LOG on SAP Gateway hub system and search for
+                        entries with the timestamp above for more details
+                      SAP_Note: See SAP Note 1797736 for error analysis (https://service.sap.com/sap/support/notes/1797736)
+                    errordetails: []
+    NotFound:
+      description: Service not activated in /IWFND/MAINT_SERVICE or entity set name wrong (CLS-PRM-02).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ODataError'
+          examples:
+            noService:
+              summary: Service not found
+              value:
+                error:
+                  code: /IWFND/MED/170
+                  message:
+                    lang: en
+                    value: No service found for namespace '', name 'ZFI_GL_JOURNALENTRY_ODP_SRV', version '0001'
+                  innererror:
+                    application:
+                      component_id: FI-GL
+                      service_namespace: /SAP/
+                      service_id: ZFI_GL_JOURNALENTRY_ODP_SRV
+                      service_version: '0001'
+                    transactionid: 5A1B2C3D4E5F60718293A4B5C6D7E8F9
+                    timestamp: '20250415053012.1234560'
+                    Error_Resolution:
+                      SAP_Transaction: Run transaction /IWFND/ERROR_LOG on SAP Gateway hub system and search for
+                        entries with the timestamp above for more details
+                      SAP_Note: See SAP Note 1797736 for error analysis (https://service.sap.com/sap/support/notes/1797736)
+                    errordetails: []
+    InternalError:
+      description: ABAP runtime error or ODQ failure in the backend (CLS-SYS-01 / CLS-TRN-04 on enqueue lock).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ODataError'
+          examples:
+            dump:
+              summary: Backend runtime error
+              value:
+                error:
+                  code: /IWBEP/CM_MGW_RT/004
+                  message:
+                    lang: en
+                    value: Runtime error TSV_TNEW_PAGE_ALLOC_FAILED; reduce package size
+                  innererror:
+                    application:
+                      component_id: FI-GL
+                      service_namespace: /SAP/
+                      service_id: ZFI_GL_JOURNALENTRY_ODP_SRV
+                      service_version: '0001'
+                    transactionid: 5A1B2C3D4E5F60718293A4B5C6D7E8F9
+                    timestamp: '20250415053012.1234560'
+                    Error_Resolution:
+                      SAP_Transaction: Run transaction /IWFND/ERROR_LOG on SAP Gateway hub system and search for
+                        entries with the timestamp above for more details
+                      SAP_Note: See SAP Note 1797736 for error analysis (https://service.sap.com/sap/support/notes/1797736)
+                    errordetails: []
+    ServiceUnavailable:
+      description: SAP maintenance window or Web Dispatcher has no free work process (CLS-TRN-03).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ODataError'
+          examples:
+            maintenance:
+              summary: System in maintenance
+              value:
+                error:
+                  code: ICM/503
+                  message:
+                    lang: en
+                    value: 'Service unavailable: system S4P is locked for maintenance'
+                  innererror:
+                    application:
+                      component_id: FI-GL
+                      service_namespace: /SAP/
+                      service_id: ZFI_GL_JOURNALENTRY_ODP_SRV
+                      service_version: '0001'
+                    transactionid: 5A1B2C3D4E5F60718293A4B5C6D7E8F9
+                    timestamp: '20250415053012.1234560'
+                    Error_Resolution:
+                      SAP_Transaction: Run transaction /IWFND/ERROR_LOG on SAP Gateway hub system and search for
+                        entries with the timestamp above for more details
+                      SAP_Note: See SAP Note 1797736 for error analysis (https://service.sap.com/sap/support/notes/1797736)
+                    errordetails: []
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+  schemas:
+    ODataMetadata:
+      type: object
+      description: OData V2 per-entry metadata.
+      properties:
+        id:
+          type: string
+        uri:
+          type: string
+        type:
+          type: string
+    ODataError:
+      type: object
+      required:
+      - error
+      description: SAP Gateway OData V2 error envelope (JSON).
+      properties:
+        error:
+          type: object
+          required:
+          - code
+          - message
+          properties:
+            code:
+              type: string
+              description: Message class/number, e.g. /IWBEP/CM_MGW_RT/020.
+              example: /IWBEP/CM_MGW_RT/020
+            message:
+              type: object
+              required:
+              - value
+              properties:
+                lang:
+                  type: string
+                  example: en
+                value:
+                  type: string
+            innererror:
+              type: object
+              properties:
+                application:
+                  type: object
+                  properties:
+                    component_id:
+                      type: string
+                    service_namespace:
+                      type: string
+                    service_id:
+                      type: string
+                    service_version:
+                      type: string
+                transactionid:
+                  type: string
+                  description: Gateway transaction ID (for /IWFND/ERROR_LOG).
+                timestamp:
+                  type: string
+                Error_Resolution:
+                  type: object
+                  properties:
+                    SAP_Transaction:
+                      type: string
+                    SAP_Note:
+                      type: string
+                errordetails:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                      message:
+                        type: string
+                      propertyref:
+                        type: string
+                      severity:
+                        type: string
+                      target:
+                        type: string
+    JournalEntryItem:
+      type: object
+      description: SRC-001 entity (ACDOCA, BKPF, BSET).
+      required:
+      - RCLNT
+      - RLDNR
+      - RBUKRS
+      - GJAHR
+      - BELNR
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        RCLNT:
+          type: string
+          pattern: ^\d{3}$
+          description: SAP client.
+          example: '500'
+        RLDNR:
+          type: string
+          maxLength: 2
+          description: Ledger (0L = leading ledger).
+          example: 0L
+        RBUKRS:
+          type: string
+          maxLength: 4
+          description: Company code.
+          example: MC01
+        GJAHR:
+          type: string
+          pattern: ^\d{4}$
+          description: Fiscal year (variant V3, April-March).
+          example: '2025'
+        BELNR:
+          type: string
+          maxLength: 10
+          description: Accounting document number.
+          example: '0100000123'
+        DOCLN:
+          type: string
+          maxLength: 6
+          description: Six-digit line item in ACDOCA.
+          example: '000002'
+        BUZEI:
+          type: string
+          pattern: ^\d{3}$
+          description: Three-digit line item (BSEG compatible).
+          example: '002'
+        BLART:
+          type: string
+          maxLength: 2
+          description: Document type (BKPF-BLART), e.g. SA, KR, DR, KZ, RE.
+          example: KR
+        BUDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Posting date, SAP internal YYYYMMDD.
+          example: '20250415'
+        BLDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Document date, SAP internal YYYYMMDD.
+          example: '20250412'
+        POPER:
+          type: string
+          pattern: ^\d{3}$
+          description: Posting period 001-016.
+          example: '001'
+        MONAT:
+          type: string
+          pattern: ^\d{2}$
+          description: Fiscal period from BKPF (same value as POPER for 001-012; 13-16 special).
+          example: '01'
+        RACCT:
+          type: string
+          maxLength: 10
+          description: G/L account (alpha-converted, leading zeros).
+          example: '0000610200'
+        DRCRK:
+          type: string
+          enum:
+          - S
+          - H
+          description: 'Debit/credit indicator: S = debit, H = credit.'
+          example: S
+        KOART:
+          type: string
+          enum:
+          - S
+          - K
+          - D
+          - A
+          - M
+          description: 'Account type: S = G/L, K = supplier, D = customer, A = asset, M = material.'
+          example: S
+        HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Amount in company code (local) currency.
+          example: '100000.00'
+        RHCUR:
+          type: string
+          maxLength: 5
+          description: Local currency.
+          example: INR
+        WSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Amount in transaction currency.
+          example: '100000.00'
+        RWCUR:
+          type: string
+          maxLength: 5
+          description: Transaction currency.
+          example: INR
+        KSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Amount in group (global) currency.
+          example: '100000.00'
+        RKCUR:
+          type: string
+          maxLength: 5
+          description: Group currency.
+          example: INR
+        KOSTL:
+          type: string
+          maxLength: 10
+          description: Cost centre (alias of ACDOCA-RCNTR).
+          example: '0000110100'
+        PRCTR:
+          type: string
+          maxLength: 10
+          description: Profit centre.
+          example: '0000101000'
+        SEGMENT:
+          type: string
+          maxLength: 10
+          description: Segment (IFRS 8 / Ind AS 108).
+          example: MFG_AUTO
+        KOKRS:
+          type: string
+          maxLength: 4
+          description: Controlling area.
+          example: MCCA
+        WERKS:
+          type: string
+          maxLength: 4
+          description: Plant.
+          example: PL01
+        BUPLA:
+          type: string
+          maxLength: 4
+          description: Business place (India GST registration).
+          example: MH01
+        LIFNR:
+          type: string
+          maxLength: 10
+          description: Supplier on the line, if any.
+          example: '0000300012'
+        KUNNR:
+          type: string
+          maxLength: 10
+          description: Customer on the line, if any.
+          example: ''
+        MWSKZ:
+          type: string
+          maxLength: 2
+          description: Tax code.
+          example: G1
+        KTOSL:
+          type: string
+          maxLength: 3
+          description: Transaction key (e.g. JIC/JIS/JII/JIU for input GST lines).
+          example: ''
+        SGTXT:
+          type: string
+          maxLength: 50
+          description: Line item text.
+          example: Spindle repair - VMC-850 Pune
+        XBLNR:
+          type: string
+          maxLength: 16
+          description: Reference document number (supplier invoice no.).
+          example: SGEW/25-26/0871
+        USNAM:
+          type: string
+          maxLength: 12
+          description: User who posted the document (BKPF-USNAM).
+          example: AP_CLERK03
+        TCODE:
+          type: string
+          maxLength: 20
+          description: Transaction code (BKPF-TCODE).
+          example: FB60
+        STBLG:
+          type: string
+          maxLength: 10
+          description: Reversal document number (BKPF-STBLG); populated if reversed.
+          example: ''
+        TIMESTAMP:
+          type: string
+          pattern: ^\d{14}$
+          description: Posting timestamp UTC (ACDOCA-TIMESTAMP, YYYYMMDDhhmmss).
+          example: '20250415050412'
+        ZZ_CGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'CGST amount in local currency for the document (custom: summed from BSET, condition types
+            JICG/JOCG). Never netted.'
+          example: '0.00'
+        ZZ_SGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'SGST amount in local currency (custom: BSET, JISG/JOSG).'
+          example: '0.00'
+        ZZ_IGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'IGST amount in local currency (custom: BSET, JIIG/JOIG).'
+          example: '0.00'
+        ZZ_UTGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'UTGST amount in local currency (custom: BSET, JIUG/JOUG).'
+          example: '0.00'
+        ZZ_CESS_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'GST compensation cess in local currency (custom: BSET, client-specific cess condition type).'
+          example: '0.00'
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    JournalEntryItemCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/JournalEntryItem'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    SupplierOpenItem:
+      type: object
+      description: SRC-002 entity (BSIK, BSAK, BSEG, LFA1, LFC1, BSET).
+      required:
+      - BUKRS
+      - LIFNR
+      - GJAHR
+      - BELNR
+      - BUZEI
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code.
+          example: MC01
+        LIFNR:
+          type: string
+          maxLength: 10
+          description: Supplier number.
+          example: '0000300012'
+        GJAHR:
+          type: string
+          pattern: ^\d{4}$
+          description: Fiscal year.
+          example: '2025'
+        BELNR:
+          type: string
+          maxLength: 10
+          description: Accounting document number.
+          example: '0100000123'
+        BUZEI:
+          type: string
+          pattern: ^\d{3}$
+          description: Line item.
+          example: '001'
+        UMSKS:
+          type: string
+          maxLength: 1
+          description: Special G/L transaction type.
+          example: ''
+        UMSKZ:
+          type: string
+          maxLength: 1
+          description: Special G/L indicator (e.g. A = down payment).
+          example: ''
+        AUGDT:
+          type: string
+          pattern: ^\d{8}$
+          description: Clearing date (00000000 if open).
+          example: '00000000'
+        AUGBL:
+          type: string
+          maxLength: 10
+          description: Clearing document (blank if open).
+          example: ''
+        ZUONR:
+          type: string
+          maxLength: 18
+          description: Assignment.
+          example: '4500012001'
+        BLART:
+          type: string
+          maxLength: 2
+          description: Document type.
+          example: KR
+        BUDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Posting date.
+          example: '20250415'
+        BLDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Document date.
+          example: '20250412'
+        ZFBDT:
+          type: string
+          pattern: ^\d{8}$
+          description: Baseline date for due date calculation.
+          example: '20250412'
+        ZTERM:
+          type: string
+          maxLength: 4
+          description: Payment terms key.
+          example: Z030
+        NETDT:
+          type: string
+          pattern: ^\d{8}$
+          description: Net due date (derived in CDS).
+          example: '20250512'
+        SHKZG:
+          type: string
+          enum:
+          - S
+          - H
+          description: 'Debit/credit: S = debit, H = credit.'
+          example: H
+        DMBTR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Amount in local currency (absolute).
+          example: '116000.00'
+        HWAER:
+          type: string
+          maxLength: 5
+          description: Local currency.
+          example: INR
+        WRBTR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Amount in document currency (absolute).
+          example: '116000.00'
+        WAERS:
+          type: string
+          maxLength: 5
+          description: Document currency.
+          example: INR
+        QBSHB:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Withholding tax (TDS) amount in document currency.
+          example: '2000.00'
+        XBLNR:
+          type: string
+          maxLength: 16
+          description: Supplier invoice reference.
+          example: SGEW/25-26/0871
+        SGTXT:
+          type: string
+          maxLength: 50
+          description: Item text.
+          example: Spindle repair - VMC-850 Pune
+        PRCTR:
+          type: string
+          maxLength: 10
+          description: Profit centre.
+          example: '0000101000'
+        BUPLA:
+          type: string
+          maxLength: 4
+          description: Business place (GST).
+          example: MH01
+        MWSKZ:
+          type: string
+          maxLength: 2
+          description: Tax code.
+          example: G1
+        AKONT:
+          type: string
+          maxLength: 10
+          description: Reconciliation account (LFC1-AKONT).
+          example: '0000211000'
+        NAME1:
+          type: string
+          maxLength: 35
+          description: Supplier name (LFA1-NAME1).
+          example: Shree Ganesh Engineering Works
+        LAND1:
+          type: string
+          maxLength: 3
+          description: Country key (LFA1-LAND1).
+          example: IN
+        ORT01:
+          type: string
+          maxLength: 35
+          description: City (LFA1-ORT01).
+          example: Pune
+        KTOKK:
+          type: string
+          maxLength: 4
+          description: Supplier account group.
+          example: ZDOM
+        STCD3:
+          type: string
+          maxLength: 18
+          description: Tax number 3 - GSTIN in SAP India localisation.
+          example: 27AABCS1234F1Z5
+        ZZ_ITEMSTATUS:
+          type: string
+          enum:
+          - O
+          - C
+          description: 'Custom: O = open (BSIK), C = cleared (BSAK).'
+          example: O
+        ZZ_CGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'CGST amount in local currency for the document (custom: summed from BSET, condition types
+            JICG/JOCG). Never netted.'
+          example: '0.00'
+        ZZ_SGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'SGST amount in local currency (custom: BSET, JISG/JOSG).'
+          example: '0.00'
+        ZZ_IGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'IGST amount in local currency (custom: BSET, JIIG/JOIG).'
+          example: '0.00'
+        ZZ_UTGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'UTGST amount in local currency (custom: BSET, JIUG/JOUG).'
+          example: '0.00'
+        ZZ_CESS_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'GST compensation cess in local currency (custom: BSET, client-specific cess condition type).'
+          example: '0.00'
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    SupplierOpenItemCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/SupplierOpenItem'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    CustomerOpenItem:
+      type: object
+      description: SRC-003 entity (BSID, BSAD, BSEG, KNA1, KNC1, BSET).
+      required:
+      - BUKRS
+      - KUNNR
+      - GJAHR
+      - BELNR
+      - BUZEI
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code.
+          example: MC01
+        KUNNR:
+          type: string
+          maxLength: 10
+          description: Customer number.
+          example: '0000100045'
+        GJAHR:
+          type: string
+          pattern: ^\d{4}$
+          description: Fiscal year.
+          example: '2025'
+        BELNR:
+          type: string
+          maxLength: 10
+          description: Accounting document number.
+          example: '0090000456'
+        BUZEI:
+          type: string
+          pattern: ^\d{3}$
+          description: Line item.
+          example: '001'
+        UMSKS:
+          type: string
+          maxLength: 1
+          description: Special G/L transaction type.
+          example: ''
+        UMSKZ:
+          type: string
+          maxLength: 1
+          description: Special G/L indicator.
+          example: ''
+        AUGDT:
+          type: string
+          pattern: ^\d{8}$
+          description: Clearing date (00000000 if open).
+          example: '00000000'
+        AUGBL:
+          type: string
+          maxLength: 10
+          description: Clearing document.
+          example: ''
+        ZUONR:
+          type: string
+          maxLength: 18
+          description: Assignment.
+          example: '0010004567'
+        BLART:
+          type: string
+          maxLength: 2
+          description: Document type.
+          example: DR
+        BUDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Posting date.
+          example: '20250415'
+        BLDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Document date.
+          example: '20250415'
+        ZFBDT:
+          type: string
+          pattern: ^\d{8}$
+          description: Baseline date.
+          example: '20250415'
+        ZTERM:
+          type: string
+          maxLength: 4
+          description: Payment terms key.
+          example: Z045
+        NETDT:
+          type: string
+          pattern: ^\d{8}$
+          description: Net due date (derived).
+          example: '20250530'
+        SHKZG:
+          type: string
+          enum:
+          - S
+          - H
+          description: Debit/credit indicator.
+          example: S
+        DMBTR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Amount in local currency.
+          example: '590000.00'
+        HWAER:
+          type: string
+          maxLength: 5
+          description: Local currency.
+          example: INR
+        WRBTR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Amount in document currency.
+          example: '590000.00'
+        WAERS:
+          type: string
+          maxLength: 5
+          description: Document currency.
+          example: INR
+        XBLNR:
+          type: string
+          maxLength: 16
+          description: Reference (billing document).
+          example: '9000012345'
+        SGTXT:
+          type: string
+          maxLength: 50
+          description: Item text.
+          example: Gearbox A200 x 50 - SO 10004567
+        PRCTR:
+          type: string
+          maxLength: 10
+          description: Profit centre.
+          example: '0000101000'
+        BUPLA:
+          type: string
+          maxLength: 4
+          description: Business place (GST).
+          example: MH01
+        MWSKZ:
+          type: string
+          maxLength: 2
+          description: Tax code.
+          example: O3
+        MANST:
+          type: string
+          pattern: ^\d{1}$
+          description: Dunning level.
+          example: '0'
+        AKONT:
+          type: string
+          maxLength: 10
+          description: Reconciliation account (KNC1-AKONT).
+          example: '0000141000'
+        NAME1:
+          type: string
+          maxLength: 35
+          description: Customer name (KNA1-NAME1).
+          example: Deccan Auto Components Pvt Ltd
+        LAND1:
+          type: string
+          maxLength: 3
+          description: Country.
+          example: IN
+        ORT01:
+          type: string
+          maxLength: 35
+          description: City.
+          example: Bengaluru
+        KTOKD:
+          type: string
+          maxLength: 4
+          description: Customer account group.
+          example: ZDOM
+        STCD3:
+          type: string
+          maxLength: 18
+          description: GSTIN (tax number 3).
+          example: 29AAFCD5678K1Z2
+        ZZ_ITEMSTATUS:
+          type: string
+          enum:
+          - O
+          - C
+          description: 'Custom: O = open (BSID), C = cleared (BSAD).'
+          example: O
+        ZZ_CGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'CGST amount in local currency for the document (custom: summed from BSET, condition types
+            JICG/JOCG). Never netted.'
+          example: '0.00'
+        ZZ_SGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'SGST amount in local currency (custom: BSET, JISG/JOSG).'
+          example: '0.00'
+        ZZ_IGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'IGST amount in local currency (custom: BSET, JIIG/JOIG).'
+          example: '0.00'
+        ZZ_UTGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'UTGST amount in local currency (custom: BSET, JIUG/JOUG).'
+          example: '0.00'
+        ZZ_CESS_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'GST compensation cess in local currency (custom: BSET, client-specific cess condition type).'
+          example: '0.00'
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    CustomerOpenItemCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/CustomerOpenItem'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    CostCenter:
+      type: object
+      description: SRC-004 entity (CSKS, CSKT, SETNODE, SETLEAF).
+      required:
+      - KOKRS
+      - KOSTL
+      - DATBI
+      - DATAB
+      - BUKRS
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        KOKRS:
+          type: string
+          maxLength: 4
+          description: Controlling area.
+          example: MCCA
+        KOSTL:
+          type: string
+          maxLength: 10
+          description: Cost centre.
+          example: '0000110100'
+        DATBI:
+          type: string
+          pattern: ^\d{8}$
+          description: Valid to.
+          example: '99991231'
+        DATAB:
+          type: string
+          pattern: ^\d{8}$
+          description: Valid from.
+          example: '20250401'
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code.
+          example: MC01
+        KOSAR:
+          type: string
+          maxLength: 1
+          description: Cost centre category (e.g. F = production).
+          example: F
+        VERAK:
+          type: string
+          maxLength: 20
+          description: Person responsible.
+          example: Rahul Patil
+        KHINR:
+          type: string
+          maxLength: 12
+          description: Standard hierarchy area (parent node).
+          example: PL01_PROD
+        PRCTR:
+          type: string
+          maxLength: 10
+          description: Assigned profit centre.
+          example: '0000101000'
+        WAERS:
+          type: string
+          maxLength: 5
+          description: Currency.
+          example: INR
+        SPRAS:
+          type: string
+          maxLength: 1
+          description: Text language (internal 1-char).
+          example: E
+        KTEXT:
+          type: string
+          maxLength: 20
+          description: Short text (CSKT-KTEXT).
+          example: PL01 Machining
+        LTEXT:
+          type: string
+          maxLength: 40
+          description: Long text (CSKT-LTEXT).
+          example: Pune plant - CNC machining shop
+        ZZ_HIER_PATH:
+          type: string
+          maxLength: 255
+          description: 'Custom: flattened path root..parent, ''/''-separated.'
+          example: MCCA/MCCA_MC01/MCCA_PL01/PL01_PROD
+        ZZ_HIER_LEVEL:
+          type: integer
+          description: 'Custom: depth of the leaf below root (root = 1).'
+          example: 5
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    CostCenterCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/CostCenter'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    ProfitCenter:
+      type: object
+      description: SRC-005 entity (CEPC, CEPCT, SETNODE, SETLEAF).
+      required:
+      - KOKRS
+      - PRCTR
+      - DATBI
+      - DATAB
+      - BUKRS
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        KOKRS:
+          type: string
+          maxLength: 4
+          description: Controlling area.
+          example: MCCA
+        PRCTR:
+          type: string
+          maxLength: 10
+          description: Profit centre.
+          example: '0000101000'
+        DATBI:
+          type: string
+          pattern: ^\d{8}$
+          description: Valid to.
+          example: '99991231'
+        DATAB:
+          type: string
+          pattern: ^\d{8}$
+          description: Valid from.
+          example: '20250401'
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code assignment.
+          example: MC01
+        SEGMENT:
+          type: string
+          maxLength: 10
+          description: Segment.
+          example: MFG_AUTO
+        KHINR:
+          type: string
+          maxLength: 12
+          description: Standard hierarchy area (parent node).
+          example: MCCA_MC01
+        VERAK:
+          type: string
+          maxLength: 20
+          description: Person responsible.
+          example: Ananya Iyer
+        SPRAS:
+          type: string
+          maxLength: 1
+          description: Text language.
+          example: E
+        KTEXT:
+          type: string
+          maxLength: 20
+          description: Short text (CEPCT-KTEXT).
+          example: Pune Gearbox
+        LTEXT:
+          type: string
+          maxLength: 40
+          description: Long text (CEPCT-LTEXT).
+          example: Pune plant - automotive gearbox business
+        MCTXT:
+          type: string
+          maxLength: 20
+          description: Search term (CEPCT-MCTXT).
+          example: PUNE GEARBOX
+        ZZ_HIER_PATH:
+          type: string
+          maxLength: 255
+          description: 'Custom: flattened hierarchy path.'
+          example: MCCA/MCCA_MC01
+        ZZ_HIER_LEVEL:
+          type: integer
+          description: 'Custom: depth below root.'
+          example: 3
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    ProfitCenterCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/ProfitCenter'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    MaterialLedgerValuation:
+      type: object
+      description: SRC-006 entity (CKMLCR, CKMLHD, MBEW).
+      required:
+      - KALNR
+      - MATNR
+      - BWKEY
+      - BWTAR
+      - BUKRS
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        KALNR:
+          type: string
+          pattern: ^\d{12}$
+          description: Cost estimate number (CKMLHD-KALNR).
+          example: '000100004567'
+        MATNR:
+          type: string
+          maxLength: 40
+          description: Material.
+          example: RM-STEEL-HR-2MM
+        BWKEY:
+          type: string
+          maxLength: 4
+          description: Valuation area (= plant).
+          example: PL02
+        BWTAR:
+          type: string
+          maxLength: 10
+          description: Valuation type (split valuation).
+          example: ''
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code (via T001K).
+          example: MC01
+        BDATJ:
+          type: string
+          pattern: ^\d{4}$
+          description: Fiscal year.
+          example: '2025'
+        POPER:
+          type: string
+          pattern: ^\d{3}$
+          description: Posting period.
+          example: '001'
+        CURTP:
+          type: string
+          maxLength: 2
+          description: Currency type (10 = company code currency).
+          example: '10'
+        WAERS:
+          type: string
+          maxLength: 5
+          description: Currency.
+          example: INR
+        VPRSV:
+          type: string
+          enum:
+          - S
+          - V
+          description: 'Price control: S = standard, V = moving average.'
+          example: S
+        STPRS:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Standard price.
+          example: '64.50'
+        PVPRS:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Periodic unit price (actual).
+          example: '65.12'
+        PEINH:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Price unit.
+          example: '1'
+        LBKUM:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Total valuated stock quantity.
+          example: '48000.000'
+        MEINS:
+          type: string
+          maxLength: 3
+          description: Base unit of measure.
+          example: KG
+        SALK3:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Total stock value.
+          example: '3096000.00'
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    MaterialLedgerValuationCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/MaterialLedgerValuation'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    PurchaseOrderItem:
+      type: object
+      description: SRC-007 entity (EKKO, EKPO, EKET, PRCD_ELEMENTS).
+      required:
+      - EBELN
+      - EBELP
+      - BUKRS
+      - BSTYP
+      - BSART
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        EBELN:
+          type: string
+          maxLength: 10
+          description: Purchase order number.
+          example: '4500012345'
+        EBELP:
+          type: string
+          pattern: ^\d{5}$
+          description: Item number.
+          example: '00010'
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code.
+          example: MC01
+        BSTYP:
+          type: string
+          maxLength: 1
+          description: Purchasing document category (F = order).
+          example: F
+        BSART:
+          type: string
+          maxLength: 4
+          description: Order type (NB = standard).
+          example: NB
+        LIFNR:
+          type: string
+          maxLength: 10
+          description: Supplier.
+          example: '0000300045'
+        EKORG:
+          type: string
+          maxLength: 4
+          description: Purchasing organisation.
+          example: MP01
+        EKGRP:
+          type: string
+          maxLength: 3
+          description: Purchasing group.
+          example: P01
+        AEDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Created/changed on (EKKO-AEDAT).
+          example: '20250414'
+        ERNAM:
+          type: string
+          maxLength: 12
+          description: Created by.
+          example: PURCH01
+        MATNR:
+          type: string
+          maxLength: 40
+          description: Material.
+          example: RM-STEEL-HR-2MM
+        TXZ01:
+          type: string
+          maxLength: 40
+          description: Short text.
+          example: HR steel sheet 2mm IS 2062 E250
+        WERKS:
+          type: string
+          maxLength: 4
+          description: Plant.
+          example: PL02
+        MENGE:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Order quantity.
+          example: '20000.000'
+        MEINS:
+          type: string
+          maxLength: 3
+          description: Order unit.
+          example: KG
+        NETPR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Net price per price unit.
+          example: '64.50'
+        PEINH:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Price unit.
+          example: '1'
+        NETWR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Net order value.
+          example: '1290000.00'
+        WAERS:
+          type: string
+          maxLength: 5
+          description: Currency.
+          example: INR
+        MWSKZ:
+          type: string
+          maxLength: 2
+          description: Tax code.
+          example: G1
+        EINDT:
+          type: string
+          pattern: ^\d{8}$
+          description: First schedule line delivery date (EKET-EINDT).
+          example: '20250430'
+        WEMNG:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Quantity received (sum EKET-WEMNG).
+          example: '0.000'
+        LOEKZ:
+          type: string
+          maxLength: 1
+          description: Deletion indicator (L = deleted).
+          example: ''
+        ELIKZ:
+          type: string
+          enum:
+          - ''
+          - X
+          description: Delivery completed.
+          example: ''
+        ZZ_CGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'CGST amount in local currency for the document (custom: summed from BSET, condition types
+            JICG/JOCG). Never netted.'
+          example: '0.00'
+        ZZ_SGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'SGST amount in local currency (custom: BSET, JISG/JOSG).'
+          example: '0.00'
+        ZZ_IGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'IGST amount in local currency (custom: BSET, JIIG/JOIG).'
+          example: '0.00'
+        ZZ_UTGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'UTGST amount in local currency (custom: BSET, JIUG/JOUG).'
+          example: '0.00'
+        ZZ_CESS_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'GST compensation cess in local currency (custom: BSET, client-specific cess condition type).'
+          example: '0.00'
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    PurchaseOrderItemCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/PurchaseOrderItem'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    SalesOrderItem:
+      type: object
+      description: SRC-008 entity (VBAK, VBAP, VBEP, PRCD_ELEMENTS).
+      required:
+      - VBELN
+      - POSNR
+      - ERDAT
+      - ERZET
+      - ERNAM
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        VBELN:
+          type: string
+          maxLength: 10
+          description: Sales order number.
+          example: '0010004567'
+        POSNR:
+          type: string
+          pattern: ^\d{6}$
+          description: Item number.
+          example: '000010'
+        ERDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Created on.
+          example: '20250415'
+        ERZET:
+          type: string
+          pattern: ^\d{6}$
+          description: Created at (hhmmss).
+          example: '112045'
+        ERNAM:
+          type: string
+          maxLength: 12
+          description: Created by.
+          example: SALES02
+        AUART:
+          type: string
+          maxLength: 4
+          description: Order type (custom ZOR = domestic standard order).
+          example: ZOR
+        VKORG:
+          type: string
+          maxLength: 4
+          description: Sales organisation.
+          example: MS01
+        VTWEG:
+          type: string
+          maxLength: 2
+          description: Distribution channel.
+          example: '10'
+        SPART:
+          type: string
+          maxLength: 2
+          description: Division.
+          example: '00'
+        KUNNR:
+          type: string
+          maxLength: 10
+          description: Sold-to party.
+          example: '0000100045'
+        BUKRS_VF:
+          type: string
+          maxLength: 4
+          description: Company code to be billed.
+          example: MC01
+        MATNR:
+          type: string
+          maxLength: 40
+          description: Material.
+          example: FG-GBX-A200
+        ARKTX:
+          type: string
+          maxLength: 40
+          description: Item description.
+          example: Gearbox assembly A200
+        WERKS:
+          type: string
+          maxLength: 4
+          description: Delivering plant.
+          example: PL01
+        KWMENG:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Order quantity in sales unit.
+          example: '50.000'
+        VRKME:
+          type: string
+          maxLength: 3
+          description: Sales unit.
+          example: EA
+        NETWR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Net value (document currency).
+          example: '500000.00'
+        WAERK:
+          type: string
+          maxLength: 5
+          description: Document currency.
+          example: INR
+        MWSBP:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Tax amount (document currency).
+          example: '90000.00'
+        EDATU:
+          type: string
+          pattern: ^\d{8}$
+          description: First schedule line date (VBEP-EDATU).
+          example: '20250505'
+        BMENG:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Confirmed quantity (VBEP-BMENG).
+          example: '50.000'
+        ABGRU:
+          type: string
+          maxLength: 2
+          description: Reason for rejection.
+          example: ''
+        GBSTA:
+          type: string
+          maxLength: 1
+          description: Overall processing status (A = open, B = partial, C = complete).
+          example: A
+        ZZ_CGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'CGST amount in local currency for the document (custom: summed from BSET, condition types
+            JICG/JOCG). Never netted.'
+          example: '0.00'
+        ZZ_SGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'SGST amount in local currency (custom: BSET, JISG/JOSG).'
+          example: '0.00'
+        ZZ_IGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'IGST amount in local currency (custom: BSET, JIIG/JOIG).'
+          example: '0.00'
+        ZZ_UTGST_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'UTGST amount in local currency (custom: BSET, JIUG/JOUG).'
+          example: '0.00'
+        ZZ_CESS_HSL:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'GST compensation cess in local currency (custom: BSET, client-specific cess condition type).'
+          example: '0.00'
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    SalesOrderItemCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/SalesOrderItem'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    FixedAssetValue:
+      type: object
+      description: SRC-009 entity (ANLA, ANLZ, ANLP, ANLC).
+      required:
+      - BUKRS
+      - ANLN1
+      - ANLN2
+      - ANLKL
+      - TXT50
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code.
+          example: MC01
+        ANLN1:
+          type: string
+          maxLength: 12
+          description: Main asset number.
+          example: '000010000123'
+        ANLN2:
+          type: string
+          maxLength: 4
+          description: Asset sub-number.
+          example: '0000'
+        ANLKL:
+          type: string
+          maxLength: 8
+          description: Asset class.
+          example: '3000'
+        TXT50:
+          type: string
+          maxLength: 50
+          description: Asset description.
+          example: CNC vertical machining centre VMC-850
+        AKTIV:
+          type: string
+          pattern: ^\d{8}$
+          description: Capitalisation date.
+          example: '20230715'
+        DEAKT:
+          type: string
+          pattern: ^\d{8}$
+          description: Deactivation date (00000000 if active).
+          example: '00000000'
+        ZUGDT:
+          type: string
+          pattern: ^\d{8}$
+          description: First acquisition date.
+          example: '20230715'
+        KOSTL:
+          type: string
+          maxLength: 10
+          description: Cost centre (ANLZ).
+          example: '0000110100'
+        PRCTR:
+          type: string
+          maxLength: 10
+          description: Profit centre (ANLZ).
+          example: '0000101000'
+        WERKS:
+          type: string
+          maxLength: 4
+          description: Plant (ANLZ).
+          example: PL01
+        AFABE:
+          type: string
+          pattern: ^\d{2}$
+          description: Depreciation area (01 = book).
+          example: '01'
+        GJAHR:
+          type: string
+          pattern: ^\d{4}$
+          description: Fiscal year.
+          example: '2025'
+        PERAF:
+          type: string
+          pattern: ^\d{3}$
+          description: Depreciation period.
+          example: '001'
+        WAERS:
+          type: string
+          maxLength: 5
+          description: Currency.
+          example: INR
+        KANSW:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Cumulative acquisition value (APC).
+          example: '8500000.00'
+        KNAFA:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Accumulated ordinary depreciation at start of year (negative).
+          example: '-1275000.00'
+        NAFAZ:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Ordinary depreciation posted in the period (negative).
+          example: '-70833.33'
+        ZZ_NBV:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: 'Custom: net book value at period end.'
+          example: '7154166.67'
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    FixedAssetValueCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/FixedAssetValue'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    BankStatementItem:
+      type: object
+      description: SRC-010 entity (FEBKO, FEBEP, FEBRE).
+      required:
+      - KUKEY
+      - ESNUM
+      - BUKRS
+      - HBKID
+      - HKTID
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        KUKEY:
+          type: string
+          pattern: ^\d{8}$
+          description: Short key (statement header).
+          example: '00004711'
+        ESNUM:
+          type: string
+          pattern: ^\d{5}$
+          description: Memo record (line) number.
+          example: '00001'
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code.
+          example: MC01
+        HBKID:
+          type: string
+          maxLength: 5
+          description: House bank.
+          example: HDFC1
+        HKTID:
+          type: string
+          maxLength: 5
+          description: Account ID at house bank.
+          example: CA001
+        KTONR:
+          type: string
+          maxLength: 18
+          description: Bank account number (masked downstream).
+          example: '50200012344521'
+        AZNUM:
+          type: string
+          pattern: ^\d{5}$
+          description: Statement number.
+          example: '00087'
+        AZDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Statement date.
+          example: '20250415'
+        WAERS:
+          type: string
+          maxLength: 5
+          description: Account currency.
+          example: INR
+        SSBTR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Opening balance (FEBKO).
+          example: '25000000.00'
+        ESBTR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Closing balance (FEBKO).
+          example: '24525000.00'
+        VALUT:
+          type: string
+          pattern: ^\d{8}$
+          description: Value date.
+          example: '20250415'
+        BUDAT:
+          type: string
+          pattern: ^\d{8}$
+          description: Posting date.
+          example: '20250415'
+        KWBTR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Amount (absolute).
+          example: '116000.00'
+        EPVOZ:
+          type: string
+          enum:
+          - S
+          - H
+          description: 'Debit/credit: S = debit (outflow), H = credit (inflow).'
+          example: S
+        VGEXT:
+          type: string
+          maxLength: 27
+          description: External transaction code.
+          example: NEFT
+        VGINT:
+          type: string
+          maxLength: 4
+          description: Posting rule.
+          example: Z001
+        VB1OK:
+          type: string
+          enum:
+          - ''
+          - X
+          description: Posting area 1 (G/L) posted.
+          example: X
+        BELNR:
+          type: string
+          maxLength: 10
+          description: G/L document created by the statement.
+          example: '1500000234'
+        GJAHR:
+          type: string
+          pattern: ^\d{4}$
+          description: Fiscal year of that document.
+          example: '2025'
+        ZZ_BANK_REFERENCE:
+          type: string
+          maxLength: 35
+          description: 'Custom: bank reference / UTR.'
+          example: HDFCN52025041598765432
+        ZZ_PARTNER_NAME:
+          type: string
+          maxLength: 60
+          description: 'Custom: counterparty name from note to payee (FEBRE).'
+          example: SHREE GANESH ENGINEERING WORKS
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    BankStatementItemCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/BankStatementItem'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).
+    COBudgetActual:
+      type: object
+      description: SRC-011 entity (COSP, COSS).
+      required:
+      - KOKRS
+      - LEDNR
+      - OBJNR
+      - BUKRS
+      - KOSTL
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        KOKRS:
+          type: string
+          maxLength: 4
+          description: Controlling area.
+          example: MCCA
+        LEDNR:
+          type: string
+          maxLength: 2
+          description: CO ledger.
+          example: '00'
+        OBJNR:
+          type: string
+          maxLength: 22
+          description: CO object number (KS + KOKRS + KOSTL for cost centres).
+          example: KSMCCA0000110100
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code.
+          example: MC01
+        KOSTL:
+          type: string
+          maxLength: 10
+          description: Cost centre (derived from OBJNR).
+          example: '0000110100'
+        GJAHR:
+          type: string
+          pattern: ^\d{4}$
+          description: Fiscal year.
+          example: '2025'
+        PERIO:
+          type: string
+          pattern: ^\d{3}$
+          description: Period 001-016 (unpivoted from WKG001-WKG016).
+          example: '001'
+        WRTTP:
+          type: string
+          enum:
+          - '01'
+          - '04'
+          description: 'Value type: 01 = plan, 04 = actual.'
+          example: '01'
+        VERSN:
+          type: string
+          maxLength: 3
+          description: Version (000 = plan/actual version).
+          example: '000'
+        KSTAR:
+          type: string
+          maxLength: 10
+          description: Cost element.
+          example: '0000610200'
+        WKG:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Value in controlling area currency for the period.
+          example: '125000.00'
+        ZZ_KWAER:
+          type: string
+          maxLength: 5
+          description: 'Custom: controlling area currency.'
+          example: INR
+        ZZ_SOURCE:
+          type: string
+          enum:
+          - COSP
+          - COSS
+          description: 'Custom: source totals table.'
+          example: COSP
+    COBudgetActualCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/COBudgetActual'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+    MaterialStock:
+      type: object
+      description: SRC-012 entity (MARD, MATDOC, MBEW).
+      required:
+      - MATNR
+      - WERKS
+      - LGORT
+      - BUKRS
+      - LABST
+      properties:
+        __metadata:
+          $ref: '#/components/schemas/ODataMetadata'
+        MATNR:
+          type: string
+          maxLength: 40
+          description: Material.
+          example: FG-GBX-A200
+        WERKS:
+          type: string
+          maxLength: 4
+          description: Plant.
+          example: PL01
+        LGORT:
+          type: string
+          maxLength: 4
+          description: Storage location.
+          example: FG01
+        BUKRS:
+          type: string
+          maxLength: 4
+          description: Company code (via T001K).
+          example: MC01
+        LABST:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Unrestricted-use stock.
+          example: '320.000'
+        INSME:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Stock in quality inspection.
+          example: '12.000'
+        SPEME:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Blocked stock.
+          example: '3.000'
+        RETME:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Blocked stock returns.
+          example: '0.000'
+        UMLME:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Stock in transfer.
+          example: '0.000'
+        MEINS:
+          type: string
+          maxLength: 3
+          description: Base unit.
+          example: EA
+        BWKEY:
+          type: string
+          maxLength: 4
+          description: Valuation area.
+          example: PL01
+        VPRSV:
+          type: string
+          enum:
+          - S
+          - V
+          description: Price control.
+          example: S
+        STPRS:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Standard price.
+          example: '7800.00'
+        VERPR:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Moving average price.
+          example: '0.00'
+        PEINH:
+          type: string
+          pattern: ^-?\d{1,20}(\.\d{1,6})?$
+          description: Price unit.
+          example: '1'
+        WAERS:
+          type: string
+          maxLength: 5
+          description: Currency.
+          example: INR
+        ZZ_SNAPSHOT_TS:
+          type: string
+          pattern: ^\d{14}$
+          description: 'Custom: UTC timestamp of the stock image.'
+          example: '20250415050000'
+        ODQ_CHANGEMODE:
+          type: string
+          enum:
+          - ''
+          - C
+          - U
+          - D
+          description: 'ODP change mode: '''' = initial/full image, C = created, U = updated, D = deleted.'
+          example: C
+        ODQ_ENTITYCNTR:
+          type: integer
+          description: ODP entity counter (+1 new/after image, -1 before image/deletion, 0 unchanged).
+          example: 1
+    MaterialStockCollection:
+      type: object
+      required:
+      - d
+      properties:
+        d:
+          type: object
+          required:
+          - results
+          properties:
+            results:
+              type: array
+              items:
+                $ref: '#/components/schemas/MaterialStock'
+            __next:
+              type: string
+              description: Next page link containing $skiptoken (absent on last page).
+            __count:
+              type: string
+              description: Total count when $inlinecount=allpages.
+            __delta:
+              type: string
+              description: Delta link containing the next !deltatoken (present on the last page of an initial or
+                delta request).

@@ -1,0 +1,87 @@
+# Changelog
+
+Progress by project day, following the 15-day plan in Part D of the brief.
+Add the calendar date to each heading when you commit that day's work.
+
+## Day 1: Discovery, repository setup and requirements
+- Added README.md with project overview, deliverable index and repository structure.
+- Added `docs/D0_Requirements_v1.md`: business objectives, scope, stakeholder matrix for the 6 personas, 12 source data domains with SAP tables and extraction frequencies, 27 functional and 26 non-functional requirements, constraints, assumptions and KPIs.
+- Started the system context diagram (C4 Level 1).
+
+## Day 2: Integration architecture (C4 Levels 1-3)
+- Completed C4 L1 system context and L2 container diagrams (Mermaid + Draw.io).
+- Added C4 L3 component diagrams for the Extraction Agent, Transformation Engine and Loader.
+- Added network architecture (Pune DC, MPLS, Direct Connect, AWS VPC) and deployment architecture diagrams.
+- Added `docs/D1b_Technology_Stack_Justification_v1.md` with alternatives considered and rejected, and a cost estimate.
+
+## Day 3: Data flow and sequence diagrams
+- Added 4 data flow diagrams: real-time ODP delta, batch extraction, error handling and retry, reconciliation and audit.
+- Added 4 sequence diagrams: happy path, error with retry and DLQ, reconciliation mismatch, OAuth token refresh.
+- Added `docs/D1a_Risk_Register_v1.md` (17 risks).
+- Completed `docs/D1_Integration_Architecture_v1.md` (D1).
+
+## Day 4: API specification, source endpoints (SAP)
+- Added `api/API_SAP_Source.yaml` with SRC-001..SRC-012: delta parameters, paging, auth, rate limits, example payloads, error schemas.
+- Added Postman collection folder for SAP source endpoints.
+
+## Day 5: API specification, destination endpoints (FinSight)
+- Added `api/API_FinSight_Destination.yaml` with DST-001..DST-012, OAuth 2.0 client credentials and scopes, idempotency, rate-limit headers, webhook callbacks and all Appendix B error codes.
+- Added Spectral ruleset and `api/LINT_REPORT.md` (0 errors, 0 warnings).
+- Completed `docs/D2_API_Specification_v1.md` (D2).
+
+## Day 6: Data mapping, domains 1-5
+- Added mapping template and GL, AP, AR, Cost Centre and Profit Centre mappings, with composite keys, ageing buckets, dunning, credit limits and hierarchy flattening.
+- Documented currency conversion and fiscal period (V3, April-March) mapping logic.
+
+## Day 7: Data mapping, domains 6-10 and advanced patterns
+- Added Material Ledger, Purchase Order, Sales Order, Fixed Asset and Bank Statement mappings, plus Budget and Inventory.
+- Completed 125 mappings in `mappings/MAP_All_Domains_v1.md` and `.xlsx`.
+- Completed `docs/D3_Data_Transformation_Specification_v1.md` (D3), including the GSTIN quarantine workflow.
+
+## Day 8: Error handling and retry framework
+- Added error taxonomy (4 categories, 10 classes) and the error code registry covering Appendix B and Appendix J (74 codes).
+- Specified exponential backoff with jitter, retry budget, circuit breaker state machine, bulkheads, timeouts and DLQ with replay.
+- Completed `docs/D4_Error_Handling_Retry_Framework_v1.md` (D4).
+
+## Day 9: Reconciliation and data quality
+- Specified completeness, accuracy, timeliness and consistency reconciliation with tolerances and control totals.
+- Added batch, daily and monthly audit report specifications and 43 data quality rules.
+- Completed `docs/D5_Reconciliation_and_Data_Quality_v1.md` (D5).
+
+## Day 10: Monitoring and alerting
+- Specified the 12 dashboard panels from Appendix F, metrics catalogue, structured logging standard and tracing.
+- Added 34 alert rules with severities P1-P4 and automated actions.
+- Added working artefacts in `monitoring/`: Grafana dashboard JSON, Prometheus alert rules, Alertmanager routes, log JSON schema.
+- Completed `docs/D6_Monitoring_Alerting_Specification_v1.md` (D6).
+
+## Day 11: Integration testing plan
+- Added 38 test scenarios (25 mandatory + 13 additional) in `tests/`, with test data requirements and traceability matrix.
+- Added pytest suite for reference transformations (79 tests) and a k6 load test sketch.
+- Completed `docs/D7_Integration_Testing_Plan_v1.md` (D7).
+
+## Day 12: Deployment runbook and rollback
+- Added pre-deployment checklist (24 items), 22 timed deployment steps with commands, wave plan, historical load, post-deployment checks, rollback decision matrix and incident runbooks RB-01..RB-17.
+- Completed `runbooks/D8_Deployment_Runbook_v1.md` (D8).
+
+## Day 13: Stakeholder communication
+- Added CFO executive summary, client IT technical handoff, platform engineering design review and stakeholder communication plan (incl. decision memo DM-01).
+- Completed D9.
+
+## Day 14: Quality assurance and cross-reference check
+- Aligned FinSight API field names with the mapping specification (404/404 target fields match).
+- Reconciled error codes, rate quotas, RFC session budget and runbook anchors across documents.
+- Added `tools/check_consistency.py` (0 undefined references).
+- Re-exported all diagrams as PNG and SVG; added Draw.io sources for L3, network and deployment diagrams.
+- Added `docs/QA_Checklist_Day14_v1.md`.
+
+## Day 15: Final submission and presentation
+- Added 14-slide presentation deck and defence Q&A preparation.
+- Built consolidated submission PDFs and Excel file in `submission/` (`tools/build_pdf.mjs`).
+- Repository transfer to `@ZethetaIntern` (to do).
+
+## Runnable local simulation (bonus: working code)
+- Added `sim/`: mock SAP Gateway (SRC-001 ODP delta over OData), mock FinSight (DST-001, OAuth 2.0, idempotency, rate limits, all Appendix B error codes) and the four pipeline workers (extraction agent, transformation engine, loader, reconciliation service) for the GL domain.
+- Runs without Docker on local PostgreSQL: three databases (`sap_mock`, `finsight_mock`, `integration`); a Postgres queue table with the Kafka topic names stands in for Amazon MSK.
+- Implements 20 GL data quality rules (DQ-001..026, DQ-039), MAP-GL mappings validated against the DST-001 Pydantic contract, the D4 retry and circuit breaker policy, DLQ and replay, Appendix D batch reports, D6 metric names and the 12-field JSON log.
+- Added `run_all.ps1` / `stop_all.ps1`, `python -m sim.cli` (seed data, inject faults, status, DLQ replay) and `monitoring/prometheus.local.yml`.
+- Added `tests/sim/`: 21 end-to-end scenarios mapped to D7 IDs plus unit tests. `tests/automation/transform_reference.py` now re-exports `sim/common/transforms.py`, so tests and pipeline share one implementation.

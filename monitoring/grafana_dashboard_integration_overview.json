@@ -1,0 +1,1502 @@
+{
+  "__inputs": [],
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      },
+      {
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "enable": true,
+        "iconColor": "purple",
+        "name": "Planned pauses",
+        "expr": "max by (domain, reason) (integration_domain_paused{reason!=\"none\"}) == 1",
+        "titleFormat": "Paused: {{reason}}",
+        "textFormat": "{{domain}}",
+        "step": "60s"
+      }
+    ]
+  },
+  "description": "Meridian SAP S/4HANA -> Zetheta FinSight integration overview. 12 panels per brief Appendix F; spec D6.",
+  "editable": true,
+  "fiscalYearStartMonth": 3,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "title": "D6 Monitoring spec",
+      "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md",
+      "type": "link",
+      "targetBlank": true,
+      "icon": "doc"
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "MON-001 Pipeline Health Overview",
+      "description": "GREEN all domains within SLA; YELLOW any domain > 2 h stale (Tier 3: > 24 h); RED > 4 h (Tier 3: > 26 h), last run failed or halted. RED pages P1. Spec refresh: 30s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "integration:pipeline_health:status{domain=~\"$domain\"}",
+          "legendFormat": "{{domain}}",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2
+              },
+              {
+                "color": "blue",
+                "value": 3
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "GREEN",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "YELLOW",
+                  "color": "#FF9830",
+                  "index": 1
+                },
+                "2": {
+                  "text": "RED",
+                  "color": "red",
+                  "index": 2
+                },
+                "3": {
+                  "text": "PAUSED (planned)",
+                  "color": "blue",
+                  "index": 3
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      },
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-001 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "MON-002 Throughput (Records/Sec)",
+      "description": "Records/s by domain and operation; dashed series = same time last week. Thresholds apply to ratio vs baseline: red < 50%, amber 50-80%, green >= 80%. Spec refresh: 15s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (domain, operation) (rate(integration_records_processed_total{domain=~\"$domain\", company_code=~\"$company_code\"}[5m]))",
+          "legendFormat": "{{domain}} {{operation}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (domain) (rate(integration_records_processed_total{domain=~\"$domain\", company_code=~\"$company_code\", operation=\"load\"}[5m] offset 7d))",
+          "legendFormat": "{{domain}} load baseline (7d ago)",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 0.5
+              },
+              {
+                "color": "green",
+                "value": 0.8
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*baseline.*"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-010 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "MON-003 Latency Distribution",
+      "description": "API call latency per downstream (SAP OData, Ingestion Gateway, FinSight). P95 > 5 s = warning. Spec refresh: 15s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.50, sum by (le, downstream) (rate(integration_api_duration_seconds_bucket[5m])))",
+          "legendFormat": "P50 {{downstream}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, downstream) (rate(integration_api_duration_seconds_bucket[5m])))",
+          "legendFormat": "P95 {{downstream}}",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, downstream) (rate(integration_api_duration_seconds_bucket[5m])))",
+          "legendFormat": "P99 {{downstream}}",
+          "refId": "C",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 2
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {},
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-011 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "MON-004 Error Rate (%)",
+      "description": "Errors / requests x 100 by error class (CLS-*). > 5% total = Critical P1. Spec refresh: 15s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 6,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 * sum by (error_class) (rate(integration_errors_total{domain=~\"$domain\", company_code=~\"$company_code\"}[5m])) / scalar(sum(rate(integration_requests_total[5m])))",
+          "legendFormat": "{{error_class}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 * integration:error_ratio:rate5m",
+          "legendFormat": "total",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "custom": {
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "fillOpacity": 30,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "total"
+            },
+            "properties": [
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "none"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-002 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "MON-005 DLQ Depth",
+      "description": "Unresolved DLQ messages (OPEN/PARKED) from dlq_index plus 24 h trend; Appendix F lag query on dlq topics shown as indexer lag. > 500 = Critical P1. Spec refresh: 30s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 6,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (domain) (integration_dlq_depth{domain=~\"$domain\"})",
+          "legendFormat": "{{domain}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(integration_dlq_depth{domain=~\"$domain\"})",
+          "legendFormat": "total",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(integration_dlq_depth{domain=~\"$domain\"} offset 24h)",
+          "legendFormat": "total 24h ago (trend)",
+          "refId": "C",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (topic) (kafka_consumergroup_lag{topic=~\"dlq[.].*\", consumergroup=\"cg-dlq-indexer\"})",
+          "legendFormat": "indexer lag {{topic}}",
+          "refId": "D",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 100
+              },
+              {
+                "color": "red",
+                "value": 500
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "short",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {},
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-003 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "MON-006 Reconciliation Status",
+      "description": "Last reconciliation result per domain and company code: RECONCILED / VARIANCE (within tolerance) / BREAK with variance amount (INR). BREAK = P2. Spec refresh: 5m.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (domain, company_code) (integration_recon_status{domain=~\"$domain\", company_code=~\"$company_code\"})",
+          "legendFormat": "",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (domain, company_code) (integration_recon_variance_amount_inr{domain=~\"$domain\", company_code=~\"$company_code\"})",
+          "legendFormat": "",
+          "refId": "B",
+          "range": false,
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (domain, company_code) (integration_recon_breaks{domain=~\"$domain\", company_code=~\"$company_code\"})",
+          "legendFormat": "",
+          "refId": "C",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Status"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "RECONCILED",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "VARIANCE",
+                        "color": "#FF9830",
+                        "index": 1
+                      },
+                      "2": {
+                        "text": "BREAK",
+                        "color": "red",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Variance (INR)"
+              },
+              {
+                "id": "unit",
+                "value": "currencyINR"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Open breaks"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-004 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "MON-007 SAP System Health",
+      "description": "SAP session utilisation (OData + RFC) against the 40-session hard limit (28 OData + 12 RFC; SAP limit 50), SAP response time, free dialog/background work processes. Sessions > 35 = Critical. Spec refresh: 30s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 * sap_rfc_pool_utilisation",
+          "legendFormat": "RFC pool utilisation % (of 40)",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(sap_rfc_connections_in_use)",
+          "legendFormat": "RFC connections in use",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(sap_response_time_ms_bucket[5m])))",
+          "legendFormat": "SAP response P95 (ms)",
+          "refId": "C",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "min by (type) (sap_work_process_available)",
+          "legendFormat": "free work processes {{type}}",
+          "refId": "D",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 75
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SAP response P95 (ms)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "(RFC connections in use|free work processes.*)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-005 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "MON-008 FinSight API Health",
+      "description": "FinSight response time, rate-limit headroom (X-RateLimit-Remaining / Limit) and token seconds to expiry per tenant. Headroom < 10% = P2. Spec refresh: 30s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, tenant) (rate(finsight_api_response_ms_bucket[5m])))",
+          "legendFormat": "response P95 ms {{tenant}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 * min by (tenant) (finsight_rate_limit_remaining / finsight_rate_limit_limit)",
+          "legendFormat": "rate-limit headroom % {{tenant}}",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "min by (tenant) (finsight_token_expiry_seconds)",
+          "legendFormat": "token expiry s {{tenant}}",
+          "refId": "C",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 10
+              },
+              {
+                "color": "green",
+                "value": 25
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "response P95.*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "token expiry.*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-014 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "bargauge",
+      "title": "MON-009 Data Freshness",
+      "description": "now() - last successful load per domain as a fraction of the tier SLA (Tier 1 45 min, Tier 2 60 min, Tier 3 24 h). > 100% = exceeds SLA (P3). Spec refresh: 60s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 21,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(time() - min by (domain) (integration_last_successful_load_timestamp_seconds{domain=~\"$domain\", company_code=~\"$company_code\"})) / on (domain) max by (domain) (integration_freshness_sla_seconds)",
+          "legendFormat": "{{domain}}",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1.5
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-009 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "MON-010 Resource Utilisation",
+      "description": "EKS nodes, agent VMs and MSK brokers. Any > 90% = P2 High (disk > 90% used = ERR-SYS-002, ALR-018). Spec refresh: 15s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 21,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 * node_cpu_utilisation",
+          "legendFormat": "CPU % {{instance}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 * node_memory_utilisation",
+          "legendFormat": "Memory % {{instance}}",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "100 * max by (instance) (node_disk_utilisation)",
+          "legendFormat": "Disk % {{instance}}",
+          "refId": "C",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "node_network_bytes",
+          "legendFormat": "Network B/s {{instance}}",
+          "refId": "D",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 75
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percent",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "Network.*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "Bps"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-019 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "MON-011 Kafka Consumer Lag",
+      "description": "kafka_consumergroup_lag (kafka-exporter) by topic and partition. > 50K messages = P2 High. Spec refresh: 15s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (topic, partition) (kafka_consumergroup_lag{topic=~\"(sap[.]raw|finsight[.]ready)[.]($domain)[.]v1\"})",
+          "legendFormat": "{{topic}} p{{partition}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 10000
+              },
+              {
+                "color": "red",
+                "value": 50000
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "short",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {},
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-020 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "state-timeline",
+      "title": "MON-012 Circuit Breaker Status",
+      "description": "circuit_breaker_state{service}: 0 = Closed, 1 = Open, 2 = Half-Open. Any Open = P2. Use ?refresh=5s on the NOC wall display. Spec refresh: 5s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 29,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (service) (circuit_breaker_state)",
+          "legendFormat": "{{service}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "#FF9830",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Closed",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Open",
+                  "color": "red",
+                  "index": 1
+                },
+                "2": {
+                  "text": "Half-Open",
+                  "color": "#FF9830",
+                  "index": 2
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "auto",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "alignValue": "left"
+      },
+      "links": [
+        {
+          "title": "Panel spec (D6 section 2)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#2-dashboard-panels-appendix-f",
+          "targetBlank": true
+        },
+        {
+          "title": "Alert ALR-016 (D6 section 6)",
+          "url": "https://github.com/ZethetaIntern/FDE-9B-VinetKakadea-{BatchID}/blob/main/docs/D6_Monitoring_Alerting_Specification_v1.md#6-alert-rules",
+          "targetBlank": true
+        }
+      ],
+      "interval": "5s"
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "tags": [
+    "meridian",
+    "finsight",
+    "integration",
+    "493560B"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0,
+        "refresh": 1,
+        "regex": "",
+        "includeAll": false,
+        "multi": false,
+        "options": []
+      },
+      {
+        "name": "domain",
+        "label": "Domain",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(integration_records_processed_total, domain)",
+        "query": {
+          "query": "label_values(integration_records_processed_total, domain)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "qryType": 1
+        },
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 1,
+        "hide": 0,
+        "options": [],
+        "regex": ""
+      },
+      {
+        "name": "company_code",
+        "label": "Company code",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(integration_records_processed_total{domain=~\"$domain\"}, company_code)",
+        "query": {
+          "query": "label_values(integration_records_processed_total{domain=~\"$domain\"}, company_code)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "qryType": 1
+        },
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 1,
+        "hide": 0,
+        "options": [],
+        "regex": ""
+      }
+    ]
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "15s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "timezone": "Asia/Kolkata",
+  "title": "Meridian Integration Overview (SAP S/4HANA -> FinSight)",
+  "uid": "mer-int-overview",
+  "version": 1,
+  "weekStart": "monday"
+}

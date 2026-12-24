@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.meridian.local/integration/log-record/v1.json",
+  "title": "Integration structured log record v1",
+  "description": "One JSON object per line, emitted by every integration component (SAP Extraction Agent, Ingestion Gateway, Transformation Engine, FinSight Loader, Scheduler/Orchestrator, Reconciliation Service, Replay Service). Spec: docs/D6_Monitoring_Alerting_Specification_v1.md section 4. The 12 mandatory fields are always present; batch_id, domain, company_code and record_count may be null when not applicable.",
+  "type": "object",
+  "required": [
+    "timestamp", "level", "service", "environment", "correlation_id", "batch_id",
+    "domain", "company_code", "event", "message", "record_count", "duration_ms"
+  ],
+  "properties": {
+    "timestamp": {
+      "description": "UTC event time, RFC 3339 with milliseconds, e.g. 2025-04-15T05:00:12.345Z",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "level": { "enum": ["DEBUG", "INFO", "WARN", "ERROR", "FATAL"] },
+    "service": {
+      "enum": [
+        "sap-extraction-agent", "ingestion-gateway", "transformation-engine", "finsight-loader",
+        "scheduler", "reconciliation-service", "replay-service", "dlq-indexer", "ops-console"
+      ]
+    },
+    "environment": { "enum": ["DEV", "QAS", "PRD"] },
+    "correlation_id": {
+      "description": "UUID v4 created at extraction and propagated end to end (X-Correlation-ID)",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "batch_id": {
+      "description": "BATCH-{DOMAIN}-{YYYYMMDDHHmm}-{seq3}; replay batches add -R{n}",
+      "type": ["string", "null"],
+      "pattern": "^BATCH-[A-Z]+-\\d{12}-\\d{3}(-R\\d+)?$"
+    },
+    "domain": {
+      "type": ["string", "null"],
+      "enum": ["gl", "ap", "ar", "costcentre", "profitcentre", "matledger", "po", "so", "fixedasset", "bank", "budget", "inventory", null]
+    },
+    "company_code": { "type": ["string", "null"], "enum": ["MC01", "MC02", "MC03", null] },
+    "event": {
+      "description": "Dotted event name {stage}.{object}.{verb}; audit.* events are also written to the 8-year audit store",
+      "type": "string",
+      "pattern": "^[a-z]+(\\.[a-z_]+){1,3}$"
+    },
+    "message": { "type": "string", "maxLength": 4000 },
+    "record_count": { "type": ["integer", "null"], "minimum": 0 },
+    "duration_ms": { "type": ["integer", "null"], "minimum": 0 },
+
+    "error_code": { "type": "string", "pattern": "^ERR-(EXT|MAP|LOAD|RECON|SYS)-\\d{3}$" },
+    "error_class": {
+      "enum": ["CLS-TRN-01", "CLS-TRN-02", "CLS-TRN-03", "CLS-TRN-04", "CLS-PRM-01", "CLS-PRM-02", "CLS-PRM-03", "CLS-DQ-01", "CLS-DQ-02", "CLS-SYS-01"]
+    },
+    "error_category": { "enum": ["TRANSIENT", "PERMANENT", "DATA_QUALITY", "SYSTEM"] },
+    "trace_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "span_id": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+    "sap_document": {
+      "description": "Business key {BUKRS}-{GJAHR}-{BELNR}[-{BUZEI}] or other domain key; never personal data",
+      "type": "string",
+      "maxLength": 64
+    },
+    "kafka_topic": { "type": "string", "pattern": "^(sap\\.raw|finsight\\.ready|dlq)\\.[a-z]+\\.v1$|^integration\\.(audit|recon)\\.v1$" },
+    "kafka_partition": { "type": "integer", "minimum": 0 },
+    "kafka_offset": { "type": "integer", "minimum": 0 },
+    "source_id": { "type": "string", "pattern": "^SRC-0(0[1-9]|1[0-2])$" },
+    "destination_id": { "type": "string", "pattern": "^DST-0(0[1-9]|1[0-2])$" },
+    "tenant_id": { "type": "string", "pattern": "^TNT-MER-MC0[1-3](-SBX)?$" },
+    "http_status": { "type": "integer", "minimum": 100, "maximum": 599 },
+    "finsight_error_code": { "type": "string" },
+    "attempt": { "type": "integer", "minimum": 0 },
+    "dlq_id": { "type": "string", "format": "uuid" },
+    "transform_version": { "type": "string" },
+    "host": { "type": "string" },
+    "pod": { "type": "string" },
+    "audit": { "description": "true marks an audit event (shipped to S3 audit store, Object Lock 8 years)", "type": "boolean" },
+    "context": {
+      "description": "Free-form additional attributes; must already be PII-masked",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "properties": { "level": { "enum": ["ERROR", "FATAL"] } } },
+      "then": { "required": ["error_code", "error_class", "error_category"] }
+    }
+  ],
+  "examples": [
+    {
+      "timestamp": "2025-04-15T05:00:12.345Z",
+      "level": "INFO",
+      "service": "finsight-loader",
+      "environment": "PRD",
+      "correlation_id": "6f1c2a9e-3b7d-4c55-9a10-2f4e8b7c1d23",
+      "batch_id": "BATCH-GL-202504151030-001",
+      "domain": "gl",
+      "company_code": "MC01",
+      "event": "load.batch.accepted",
+      "message": "FinSight accepted journal-entry batch (DST-001)",
+      "record_count": 1000,
+      "duration_ms": 1840,
+      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "span_id": "00f067aa0ba902b7",
+      "kafka_topic": "finsight.ready.gl.v1",
+      "kafka_partition": 7,
+      "kafka_offset": 1048576,
+      "destination_id": "DST-001",
+      "tenant_id": "TNT-MER-MC01",
+      "http_status": 202
+    }
+  ]
+}
