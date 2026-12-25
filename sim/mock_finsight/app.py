@@ -235,8 +235,74 @@ def _validation_error(exc: ValidationError, request: Request, batch_id: str | No
     return fs_error(400, code, "Request body fails JSON schema validation", request, batch_id=batch_id, details=details)
 
 
-@app.post(API + "/journal-entries:batch", dependencies=SECURED)
-async def post_journal_entries(tenant_id: str, request: Request):
+def _example_record(line: int, gl_account: str, dc: str, amount: float, cost_centre: str | None) -> dict:
+    line_id = f"MC01-2026-900000001-{line:03d}"
+    return {
+        "idempotencyKey": hashlib.sha256(f"S4H|gl|{line_id}|1".encode()).hexdigest(),
+        "changeType": "UPSERT",
+        "journalEntry": {
+            "tenantId": "TNT-MER-MC01-SBX", "companyCode": "MC01",
+            "documentId": "MC01-2026-900000001", "lineItemId": line_id,
+            "postingDate": "2026-12-22", "documentDate": "2026-12-22",
+            "fiscalYear": "FY2026-27", "fiscalPeriod": 9, "isSpecialPeriod": False, "adjustmentPeriod": None,
+            "calendarYear": 2026, "calendarMonth": 12, "documentType": "GENERAL_JOURNAL",
+            "isReversal": False, "isReversed": False, "reversedDocumentId": None,
+            "glAccount": gl_account, "accountClass": "EXPENSE" if gl_account == "620000" else "LIABILITY",
+            "debitCreditIndicator": dc, "isNegativePosting": False,
+            "amountLC": amount, "amountTC": amount, "amountGC": amount,
+            "localCurrency": "INR", "transactionCurrency": "INR", "groupCurrency": "INR",
+            "costCentre": cost_centre, "profitCentre": "101000", "segment": "MFG_AUTO", "tradingPartner": None,
+            "taxComponent": None, "gst": None,
+            "lineage": {
+                "sapDocumentNumber": "0900000001", "companyCode": "MC01", "fiscalYear": "2026",
+                "lineItem": f"{line:03d}", "extractionBatchId": "BATCH-GL-202612250900-001",
+                "kafkaOffset": "manual.swagger:0:1", "transformVersion": "1.0.0", "finsightRecordId": None,
+                "sourceEndpoint": "SRC-001", "sourceObject": "ACDOCA",
+            },
+        },
+    }
+
+
+# Example for Swagger "Try it out": one balanced document (power accrual 10,000.00), tenant TNT-MER-MC01-SBX
+EXAMPLE_BATCH = {
+    "batchId": "BATCH-GL-202612250900-900",
+    "sourceSystem": "S4H-MER-DEV",
+    "domain": "gl",
+    "extractedAt": "2026-12-25T03:30:00Z",
+    "recordCount": 2,
+    "records": [
+        _example_record(1, "620000", "DEBIT", 10000.00, "110100"),
+        _example_record(2, "219000", "CREDIT", -10000.00, None),
+    ],
+}
+
+BATCH_OPENAPI = {
+    "requestBody": {
+        "required": True,
+        "description": "JournalEntryBatchRequest (api/API_FinSight_Destination.yaml, DST-001). Max 1,000 records. "
+                       "The lines of a document must sum to 0.",
+        "content": {"application/json": {
+            "schema": {"type": "object", "required": ["batchId", "sourceSystem", "domain", "recordCount", "records"]},
+            "example": EXAMPLE_BATCH,
+        }},
+    }
+}
+
+
+@app.post(API + "/journal-entries:batch", dependencies=SECURED, openapi_extra=BATCH_OPENAPI,
+          summary="DST-001 Create journal entry lines in batch")
+async def post_journal_entries(
+    tenant_id: str,
+    request: Request,
+    idempotency_key: Optional[str] = Header(
+        None, alias="Idempotency-Key",
+        description="Required. Any unique string per call, e.g. demo-001. Same key + same body = stored answer "
+                    "replayed; same key + different body = 409 DUPLICATE_ENTRY."),
+    x_correlation_id: Optional[str] = Header(None, alias="X-Correlation-ID", description="Optional UUID for tracing"),
+    x_batch_id: Optional[str] = Header(None, alias="X-Batch-ID", description="Optional, same as body batchId"),
+    x_source_system: Optional[str] = Header(None, alias="X-Source-System", description="Optional, e.g. S4H-MER-DEV"),
+):
+    # The header parameters above only document the headers for Swagger; the checks below read request.headers.
     st = request.app.state
     denied = await _authorise(request, "finsight.gl.write")
     if denied:
@@ -302,6 +368,13 @@ async def post_journal_entries(tenant_id: str, request: Request):
                                 details=[{"recordIndex": i, "field": f"journalEntry.{f}", "rejectedValue": getattr(je, f)}])
 
     fs_batch_id = "fsb_" + secrets.token_hex(6).upper()
+    async with engine.connect() as conn:
+        used = (await conn.execute(select(finsight_batches.c.finsight_batch_id).where(and_(
+            finsight_batches.c.tenant_id == tenant_id, finsight_batches.c.batch_id == batch.batchId)))).scalar()
+    if used:
+        return fs_error(409, "DUPLICATE_ENTRY",
+                        f"batchId {batch.batchId} was already accepted as {used} for this tenant; use a new batchId",
+                        request, batch_id=batch.batchId, headers=rl_headers)
     try:
         counts, totals = await _process(engine, tenant_id, fs_batch_id, batch)
     except IntegrityError:
