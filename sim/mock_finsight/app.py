@@ -456,7 +456,7 @@ async def _process(engine, tenant: str, fs_batch_id: str, batch: JournalEntryBat
                     rid = (await conn.execute(
                         update(journal_entries)
                         .where(and_(journal_entries.c.tenant_id == tenant, journal_entries.c.line_item_id == e["lineItemId"]))
-                        .values(**values, version=journal_entries.c.version + 1, updated_at=func.now())
+                        .values(**values, version=journal_entries.c.version + 1)
                         .returning(journal_entries.c.finsight_record_id))).scalar_one()
                 await conn.execute(record_keys.insert().values(tenant_id=tenant, idempotency_key=rec.idempotencyKey,
                                                                payload_hash=h, line_item_id=e["lineItemId"]))

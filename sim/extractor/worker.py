@@ -19,7 +19,7 @@ from sqlalchemy import select, text, update
 
 from sim.common import metrics, queue
 from sim.common.errors import error_class
-from sim.common.guardrails import extraction_block_reason, to_ist, utcnow
+from sim.common.time_windows import extraction_block_reason, to_ist, utcnow
 from sim.common.models import batch_runs, delta_tokens
 from sim.common.reference_data import DOMAIN, PROVIDER_GL, TOPIC_RAW
 from sim.common.runtime import Runtime
@@ -110,7 +110,7 @@ async def _token_row(conn) -> dict:
         select(delta_tokens).where(delta_tokens.c.provider == PROVIDER_GL).with_for_update()
     )).mappings().first()
     if row is None:
-        await conn.execute(delta_tokens.insert().values(provider=PROVIDER_GL, domain=DOMAIN))
+        await conn.execute(delta_tokens.insert().values(provider=PROVIDER_GL))
         row = (await conn.execute(select(delta_tokens).where(delta_tokens.c.provider == PROVIDER_GL))).mappings().first()
     return dict(row)
 
@@ -181,7 +181,7 @@ async def run_once(rt: Runtime, sap: SapClient, now: datetime | None = None) -> 
     if not docs:
         async with rt.engine.begin() as conn:
             await conn.execute(update(delta_tokens).where(delta_tokens.c.provider == PROVIDER_GL)
-                               .values(committed_token=new_token, last_success_at=utcnow()))
+                               .values(committed_token=new_token))
         metrics.last_run_status.labels(DOMAIN, "ALL").set(1)
         rt.log.info("extract.run.empty", "no changes in delta", correlation_id=corr, record_count=0,
                     duration_ms=int((time.perf_counter() - t0) * 1000))

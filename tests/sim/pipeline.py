@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 
 import httpx
 from sqlalchemy import select, text
@@ -69,8 +70,13 @@ class Pipeline:
 
     # ---- inspection
     async def batch(self, batch_id: str) -> dict:
+        """The batch_runs row plus the reconciliation report the reconciler wrote to disk (if any)."""
         async with self.rt.engine.connect() as conn:
-            return dict((await conn.execute(select(batch_runs).where(batch_runs.c.batch_id == batch_id))).mappings().one())
+            query = select(batch_runs).where(batch_runs.c.batch_id == batch_id)
+            batch = dict((await conn.execute(query)).mappings().one())
+        report_file = Path(self.settings.reports_dir) / f"{batch_id}.json"
+        batch["report"] = json.loads(report_file.read_text(encoding="utf-8")) if report_file.exists() else None
+        return batch
 
     async def token(self) -> dict:
         async with self.rt.engine.connect() as conn:

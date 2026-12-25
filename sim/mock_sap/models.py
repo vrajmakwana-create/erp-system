@@ -21,9 +21,8 @@ acdoca_log = Table(
     Column("rbukrs", String(4), nullable=False),
     Column("gjahr", String(4), nullable=False),
     Column("belnr", String(10), nullable=False),
-    Column("docln", String(6), nullable=False), 
+    Column("docln", String(6), nullable=False),
     Column("data", JSONB, nullable=False),  # all CDS fields with SAP names and formats
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Index("ix_acdoca_seq", "change_seq"),
     Index("ix_acdoca_doc", "rbukrs", "gjahr", "belnr"),
 )

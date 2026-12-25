@@ -16,8 +16,8 @@ from sim.common import metrics, queue
 from sim.common.errors import error_class
 from sim.common.reference_data import DOMAIN, TOPIC_BEQ, TOPIC_DLQ, TOPIC_RAW, TOPIC_READY, tenant_for
 from sim.common.runtime import Runtime
+from sim.common.time_windows import today_ist
 from sim.common.transforms import TransformationError
-from sim.mock_sap.generator import today_ist
 from sim.transformer.dq import Finding, apply_fixes, check_document, route
 from sim.transformer.mapping import map_document
 

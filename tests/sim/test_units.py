@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 
-from sim.common.guardrails import (
+from sim.common.time_windows import (
     extraction_block_reason, in_finsight_maintenance, in_sap_batch_window, in_sap_maintenance,
 )
 from sim.common.resilience import CircuitBreaker
@@ -23,11 +23,11 @@ TODAY = date(2026, 12, 23)
 
 
 def ist(y, m, d, hh, mm):  # IST wall clock -> aware UTC
-    from sim.common.guardrails import IST
+    from sim.common.time_windows import IST
     return datetime(y, m, d, hh, mm, tzinfo=IST).astimezone(UTC)
 
 
-# ----------------------------------------------------------------------------- guardrails (TST-NFR-007)
+# ----------------------------------------------------------------------------- time windows (TST-NFR-007)
 @pytest.mark.parametrize("hh, mm, blocked", [(0, 59, False), (1, 0, True), (4, 29, True), (4, 30, False)])
 def test_sap_batch_window(hh, mm, blocked):
     assert in_sap_batch_window(ist(2026, 12, 23, hh, mm)) is blocked

@@ -13,21 +13,23 @@ from decimal import Decimal
 
 import pytest
 
-from transform_reference import (
+from sim.common.transforms import (
     TransformationError,
     backoff_wait,
-    check_debit_credit_balance,
     document_key,
     fiscal_period_to_calendar,
-    gst_supply_type,
-    check_amount_precision,
-    gstin_check_digit,
-    implied_exchange_rate,
     idempotency_key,
-    invert_gdatu,
     line_key,
     round_amount,
     sap_date_to_iso,
+)
+from tests.automation.finance_checks import (
+    check_amount_precision,
+    check_debit_credit_balance,
+    gst_supply_type,
+    gstin_check_digit,
+    implied_exchange_rate,
+    invert_gdatu,
     validate_gstin,
 )
 

@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Decimal
 
-from sim.common.guardrails import IST
 from sim.common.reference_data import COMPANY_CODES
 
 D = Decimal
@@ -66,10 +65,6 @@ class DocHeader:
     xblnr: str
     werks: str
     currency: str = "INR"  # transaction currency
-
-
-def today_ist(now: datetime | None = None) -> date:
-    return (now or datetime.now(timezone.utc)).astimezone(IST).date()
 
 
 def plan_dates(rng: random.Random, today: date, kind: str, special: bool) -> tuple[date, date, int, int]:

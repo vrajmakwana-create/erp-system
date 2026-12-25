@@ -17,7 +17,7 @@ from decimal import Decimal, InvalidOperation
 from sim.common.reference_data import (
     COA, COMPANY_CODES, COST_CENTRES, CURRENCY_TYPOS, GST_KTOSL, ISO_4217, PROFIT_CENTRES,
 )
-from sim.common.transforms import TransformationError, fiscal_period_to_calendar, sap_date_to_iso
+from sim.common.transforms import TransformationError, alpha_out, fiscal_period_to_calendar, sap_date_to_iso
 
 AMOUNT_LIMIT = Decimal("999999999.99")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -35,11 +35,6 @@ class Finding:
 
     def as_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if v is not None}
-
-
-def _alpha_out(v: str) -> str:
-    v = (v or "").strip()
-    return (v.lstrip("0") or "0") if v else ""
 
 
 def _parse_date(v: str) -> date | None:
@@ -136,13 +131,13 @@ def check_document(lines: list[dict], today: date) -> list[Finding]:
                 out.append(Finding("DQ-023", "ERR-MAP-010", "BLOCK", "DRCRK must be S or H", "DRCRK", item,
                                    ln.get("DRCRK")))
         # DQ-017 GL account mapped
-        acct = _alpha_out(ln.get("RACCT"))
+        acct = alpha_out(ln.get("RACCT"))
         if acct not in COA:
             out.append(Finding("DQ-017", "ERR-MAP-009", "BLOCK", "GL account not in chart of accounts mapping",
                                "RACCT", item, ln.get("RACCT")))
         budat = _parse_date(ln.get("BUDAT") or "")
         # DQ-018 cost centre valid on date; expense accounts need one (CO account assignment)
-        kostl = _alpha_out(ln.get("KOSTL"))
+        kostl = alpha_out(ln.get("KOSTL"))
         if kostl:
             validity = COST_CENTRES.get(kostl)
             if validity is None or (budat and not validity[0] <= budat <= validity[1]):
@@ -152,7 +147,7 @@ def check_document(lines: list[dict], today: date) -> list[Finding]:
             out.append(Finding("DQ-018", "ERR-MAP-003", "BLOCK", "expense account posted without cost centre",
                                "KOSTL", item))
         # DQ-019 profit centre
-        prctr = _alpha_out(ln.get("PRCTR"))
+        prctr = alpha_out(ln.get("PRCTR"))
         if prctr and prctr not in PROFIT_CENTRES:
             out.append(Finding("DQ-019", "ERR-MAP-013", "BLOCK", "profit centre not found", "PRCTR", item, ln.get("PRCTR")))
 

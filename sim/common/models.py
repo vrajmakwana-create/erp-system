@@ -47,13 +47,10 @@ delta_tokens = Table(
     "delta_tokens",
     metadata,
     Column("provider", String(40), primary_key=True),
-    Column("domain", String(16), nullable=False),
     Column("committed_token", String(40)),
     Column("pending_token", String(40)),
     Column("pending_batch_id", String(40)),
     Column("last_run_at", DateTime(timezone=True)),
-    Column("last_success_at", DateTime(timezone=True)),
-    Column("updated_at", DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
 )
 
 # Batch registry. status: EXTRACTED -> RECONCILED | RECONCILED_WITH_EXCEPTIONS | BREAK; REPLAYING after DLQ replay
@@ -72,7 +69,6 @@ batch_runs = Table(
     Column("extract_started_at", DateTime(timezone=True), nullable=False),
     Column("extract_finished_at", DateTime(timezone=True), nullable=False),
     Column("reconciled_at", DateTime(timezone=True)),
-    Column("report", JSONB),
 )
 
 # One row per FinSight batch call made by the Loader (audit of what was sent where)
@@ -86,7 +82,6 @@ load_calls = Table(
     Column("record_count", Integer, nullable=False),
     Column("outcome", String(16), nullable=False),  # OK / DLQ / PAUSED
     Column("error_code", String(16)),
-    Column("counts", JSONB),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
 

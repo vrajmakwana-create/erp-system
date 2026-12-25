@@ -92,8 +92,7 @@ GST_KTOSL: dict[str, str] = {
     "JIC": "cgst", "JIS": "sgst", "JII": "igst", "JIU": "utgst",
     "JOC": "cgst", "JOS": "sgst", "JOI": "igst", "JOU": "utgst",
 }
-INPUT_TAX_CODES = {"G1", "G2"}  # input tax: ITC eligible
-OUTPUT_TAX_CODES = {"O1", "O2"}
+INPUT_TAX_CODES = {"G1", "G2"}  # input tax codes: GST paid can be claimed back (ITC)
 
 ISO_4217 = {"INR", "USD", "EUR", "GBP", "JPY", "KWD", "BHD", "SGD", "AED", "CNY"}
 CURRENCY_TYPOS = {"RS": "INR", "RS.": "INR", "INR.": "INR", "RUPEES": "INR"}  # DQ-006 fix table

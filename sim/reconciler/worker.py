@@ -22,7 +22,7 @@ import httpx
 from sqlalchemy import select, text, update
 
 from sim.common import metrics, queue
-from sim.common.guardrails import to_ist, utcnow
+from sim.common.time_windows import to_ist, utcnow
 from sim.common.models import batch_runs, delta_tokens
 from sim.common.reference_data import (
     DOMAIN, PROVIDER_GL, TOPIC_BEQ, TOPIC_DLQ, TOPIC_RAW, TOPIC_READY, tenant_for,
@@ -187,13 +187,11 @@ async def reconcile_batch(rt: Runtime, sap: httpx.AsyncClient, fs: httpx.AsyncCl
 
     async with rt.engine.begin() as conn:
         await conn.execute(update(batch_runs).where(batch_runs.c.batch_id == b["batch_id"])
-                           .values(status=status, report=json.loads(json.dumps(report, default=str)),
-                                   reconciled_at=utcnow()))
+                           .values(status=status, reconciled_at=utcnow()))
         if status != "BREAK":
             await conn.execute(update(delta_tokens).where(
                 (delta_tokens.c.provider == PROVIDER_GL) & (delta_tokens.c.pending_batch_id == b["batch_id"]))
-                .values(committed_token=b["to_token"], pending_token=None, pending_batch_id=None,
-                        last_success_at=utcnow()))
+                .values(committed_token=b["to_token"], pending_token=None, pending_batch_id=None))
         else:
             await conn.execute(update(delta_tokens).where(
                 (delta_tokens.c.provider == PROVIDER_GL) & (delta_tokens.c.pending_batch_id == b["batch_id"]))

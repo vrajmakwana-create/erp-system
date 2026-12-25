@@ -2,13 +2,18 @@
 tests can pass any instant (TST-NFR-007). IST has no daylight saving, so a fixed +05:30 offset is exact."""
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def today_ist(now: datetime | None = None) -> date:
+    """Today's calendar date in India."""
+    return (now or utcnow()).astimezone(IST).date()
 
 
 def to_ist(t: datetime) -> datetime:

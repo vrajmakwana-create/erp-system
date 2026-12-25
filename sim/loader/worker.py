@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 from sim.common import metrics, queue
 from sim.common.errors import FINSIGHT_CODE_TO_ERR, error_class
-from sim.common.guardrails import in_finsight_maintenance, to_ist, utcnow
+from sim.common.time_windows import in_finsight_maintenance, to_ist, utcnow
 from sim.common.models import load_calls
 from sim.common.reference_data import DOMAIN, SOURCE_SYSTEM, TOPIC_DLQ, TOPIC_READY
 from sim.common.runtime import Runtime
@@ -146,8 +146,7 @@ async def _load_chunk(rt: Runtime, fs: FinSightClient, tenant: str, chunk: list[
     async with rt.engine.begin() as conn:
         await conn.execute(load_calls.insert().values(
             loader_batch_id=batch_id, tenant_id=tenant, finsight_batch_id=fs_batch, record_count=len(records),
-            outcome=outcome.kind.upper() if outcome.kind != "pause" else "PAUSED", error_code=outcome.error_code,
-            counts=counts))
+            outcome=outcome.kind.upper() if outcome.kind != "pause" else "PAUSED", error_code=outcome.error_code))
     return outcome.kind
 
 

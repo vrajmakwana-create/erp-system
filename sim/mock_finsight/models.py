@@ -89,8 +89,6 @@ journal_entries = Table(
     Column("finsight_batch_id", String(40), nullable=False),
     Column("payload", JSONB, nullable=False),
     Column("version", Integer, nullable=False, server_default="1"),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("tenant_id", "line_item_id", name="uq_je_tenant_line"),
     Index("ix_je_tenant_doc", "tenant_id", "document_id"),
 )

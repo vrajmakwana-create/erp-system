@@ -27,6 +27,7 @@ from sqlalchemy import func, select, text
 
 from sim.common.config import get_settings
 from sim.common.db import make_engine, truncate_all
+from sim.common.time_windows import today_ist
 from sim.mock_sap import generator as gen
 from sim.mock_sap.models import acdoca_log, metadata
 
@@ -270,7 +271,7 @@ async def generate(req: GenerateRequest, request: Request):
     n_bad = req.bad_count if req.bad_count is not None else round(req.count * req.bad_ratio)
     n_bad = min(n_bad, req.count)
     bad_idx = set(rng.sample(range(req.count), n_bad)) if n_bad else set()
-    today = gen.today_ist()
+    today = today_ist()
     now_ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     created: list[dict] = []
 

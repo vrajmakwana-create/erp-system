@@ -7,17 +7,10 @@ from sim.common.reference_data import (
     COA, DOC_TYPE_MAP, GST_KTOSL, INPUT_TAX_CODES, TRANSFORM_VERSION, tenant_for,
 )
 from sim.common.transforms import (
-    document_key, fiscal_period_to_calendar, idempotency_key, line_key, round_amount, sap_date_to_iso,
+    alpha_out, document_key, fiscal_period_to_calendar, idempotency_key, line_key, round_amount, sap_date_to_iso,
 )
 from sim.contracts import JournalEntry
 from sim.transformer.dq import Finding
-
-
-def _alpha_out(v: str | None) -> str | None:
-    v = (v or "").strip()
-    if not v:
-        return None
-    return v.lstrip("0") or "0"
 
 
 def _amount(v: str, currency: str) -> str:
@@ -51,7 +44,7 @@ def map_document(doc: dict, *, environment: str, batch_id: str, message_id: int,
         buzei = ln.get("BUZEI") or "000"
         line_id = line_key(bukrs, gjahr, head["BELNR"], buzei) if buzei != "000" else \
             f"{doc_id}-{ln['DOCLN']}"  # MAP-GL-013
-        acct = _alpha_out(ln["RACCT"]) or "0"
+        acct = alpha_out(ln["RACCT"]) or "0"
         ktosl = (ln.get("KTOSL") or "").strip()
         component = GST_KTOSL.get(ktosl)
         base_line = has_gst and not ktosl and (ln.get("MWSKZ") or "").strip() and ln.get("KOART") == "S"
@@ -87,8 +80,8 @@ def map_document(doc: dict, *, environment: str, batch_id: str, message_id: int,
             "localCurrency": ln["RHCUR"],  # MAP-GL-007
             "transactionCurrency": ln["RWCUR"],  # MAP-GL-008
             "groupCurrency": ln["RKCUR"],
-            "costCentre": _alpha_out(ln.get("KOSTL")),  # MAP-GL-009
-            "profitCentre": _alpha_out(ln.get("PRCTR")),  # MAP-GL-010
+            "costCentre": (alpha_out(ln.get("KOSTL")) or None),  # MAP-GL-009
+            "profitCentre": (alpha_out(ln.get("PRCTR")) or None),  # MAP-GL-010
             "segment": (ln.get("SEGMENT") or "").strip() or None,  # MAP-GL-019
             "tradingPartner": (ln.get("RASSC") or "").strip() or None,  # MAP-GL-024
             "taxComponent": component.upper() if component else None,
