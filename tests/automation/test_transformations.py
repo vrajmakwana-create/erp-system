@@ -1,10 +1,9 @@
-"""Unit-level automation for D7 functional/reconciliation scenarios.
+"""Unit tests for the transformation helpers and finance checks (no database, no HTTP).
 
 Run:  python -m pytest -v tests/automation
-Traces: TST-FUN-001 (keys), TST-FUN-002 (currency rounding), TST-FUN-005 (fiscal periods),
-        TST-FUN-011 (GSTIN), TST-FIN-004 (invalid dates -> ERR-MAP-002),
-        TST-REC-001 (INR 1.50 break), TST-FIN-002 (backoff), TST-FIN-009 (idempotency).
-Error codes follow the D4 registry (docs/D4_Error_Handling_Retry_Framework_v1.md).
+Covers fiscal periods, document and line keys, SAP dates, GSTIN, debit/credit balance, currency
+rounding, retry backoff and idempotency keys. Each section header names the test-plan scenario
+it automates (TST-FUN-005 ...).
 """
 from __future__ import annotations
 
@@ -34,7 +33,7 @@ from tests.automation.finance_checks import (
 )
 
 
-# --------------------------------------------------------------------------- TST-FUN-005
+# Fiscal periods (TST-FUN-005)
 @pytest.mark.parametrize(
     "period, cal_year, cal_month",
     [
@@ -43,19 +42,19 @@ from tests.automation.finance_checks import (
     ],
 )
 def test_regular_periods_map_to_calendar(period, cal_year, cal_month):
-    fp = fiscal_period_to_calendar(2025, period)
-    assert (fp.calendarYear, fp.calendarMonth) == (cal_year, cal_month)
-    assert fp.fiscalYear == "FY2025-26"
-    assert fp.isSpecialPeriod is False and fp.adjustmentPeriod is None
+    mapped = fiscal_period_to_calendar(2025, period)
+    assert (mapped.calendarYear, mapped.calendarMonth) == (cal_year, cal_month)
+    assert mapped.fiscalYear == "FY2025-26"
+    assert mapped.isSpecialPeriod is False and mapped.adjustmentPeriod is None
 
 
 @pytest.mark.parametrize("period", [13, 14, 15, 16])
 def test_special_periods_map_to_march_with_flag(period):
-    fp = fiscal_period_to_calendar(2025, period)
-    assert (fp.calendarYear, fp.calendarMonth) == (2026, 3)
-    assert fp.isSpecialPeriod is True
-    assert fp.adjustmentPeriod == period
-    assert fp.fiscalPeriod == 12          # MAP-GL-011: reported in period 12 with flag
+    mapped = fiscal_period_to_calendar(2025, period)
+    assert (mapped.calendarYear, mapped.calendarMonth) == (2026, 3)
+    assert mapped.isSpecialPeriod is True
+    assert mapped.adjustmentPeriod == period
+    assert mapped.fiscalPeriod == 12  # special periods are reported in period 12 with the flag set
 
 
 def test_fiscal_year_label_century_rollover():
@@ -69,7 +68,7 @@ def test_invalid_period_rejected(period):
     assert exc.value.error_code == "ERR-MAP-012"
 
 
-# --------------------------------------------------------------------------- MAP-GL-001
+# Document and line keys (TST-FUN-001)
 @pytest.mark.parametrize(
     "bukrs, gjahr, belnr, expected",
     [
@@ -95,14 +94,16 @@ def test_line_key_rejects_non_numeric_buzei():
     assert exc.value.error_code == "ERR-MAP-001"
 
 
-@pytest.mark.parametrize("bukrs, gjahr, belnr", [("", "2025", "1"), ("MC01", "", "1"), ("MC01", "2025", None)])
+@pytest.mark.parametrize(
+    "bukrs, gjahr, belnr", [("", "2025", "1"), ("MC01", "", "1"), ("MC01", "2025", None)]
+)
 def test_document_key_missing_part_is_err_map_001(bukrs, gjahr, belnr):
     with pytest.raises(TransformationError) as exc:
         document_key(bukrs, gjahr, belnr)
     assert exc.value.error_code == "ERR-MAP-001"
 
 
-# --------------------------------------------------------------------------- dates
+# SAP dates (TST-FIN-004)
 @pytest.mark.parametrize(
     "sap, iso",
     [("20250415", "2025-04-15"), ("20240229", "2024-02-29"), ("20260331", "2026-03-31"),
@@ -124,7 +125,7 @@ def test_gdatu_inversion_roundtrip():
     assert invert_gdatu(invert_gdatu("20250415")) == "20250415"
 
 
-# --------------------------------------------------------------------------- GSTIN (TST-FUN-011)
+# GSTIN (TST-FUN-011)
 @pytest.mark.parametrize(
     "gstin",
     ["27AAPFU0939F1ZV", "27AAACM1234A1Z8", "24AAACM1234A1ZE", "33AAACM1234A1ZF"],
@@ -155,15 +156,15 @@ def test_gstin_format_only_mode_skips_checksum():
 
 
 def test_synthetic_vendor_set_has_15_percent_invalid():
-    """Mirrors the D7 test data rule: 15% of 1,000 vendors carry an invalid GSTIN."""
-    rnd = random.Random(493560)
+    """Mirrors the test-data rule: 15% of 1,000 vendors carry an invalid GSTIN."""
+    shuffler = random.Random(493560)
     vendors = []
     for i in range(1000):
         body = f"27AAACV{i:04d}A1Z"
         good = body + gstin_check_digit(body)
         vendors.append(good if i % 20 >= 3 else good[:-1] + ("0" if good[-1] != "0" else "1"))
-    rnd.shuffle(vendors)
-    invalid = sum(not validate_gstin(v) for v in vendors)
+    shuffler.shuffle(vendors)
+    invalid = sum(not validate_gstin(vendor) for vendor in vendors)
     assert invalid == 150
 
 
@@ -172,23 +173,23 @@ def test_gst_supply_type():
     assert gst_supply_type("27AAACM1234A1Z8", "33AAACM1234A1ZF") == "INTER_STATE"
 
 
-# --------------------------------------------------------------------------- balance (TST-REC-001)
+# Debit/credit balance (TST-REC-001)
 def test_balanced_document():
     lines = [
         {"DRCRK": "S", "HSL": "100000.00"},
         {"DRCRK": "S", "HSL": "18000.00"},
         {"DRCRK": "H", "HSL": "-118000.00"},
     ]
-    r = check_debit_credit_balance(lines)
-    assert r.balanced and r.variance == Decimal("0.00")
-    assert r.debit == r.credit == Decimal("118000.00")
+    result = check_debit_credit_balance(lines)
+    assert result.balanced and result.variance == Decimal("0.00")
+    assert result.debit == result.credit == Decimal("118000.00")
 
 
 def test_inr_1_50_discrepancy_detected():
     lines = [{"DRCRK": "S", "HSL": "24178934230"}, {"DRCRK": "H", "HSL": "-24178934228.50"}]
-    r = check_debit_credit_balance(lines)
-    assert not r.balanced
-    assert r.variance == Decimal("1.50")
+    result = check_debit_credit_balance(lines)
+    assert not result.balanced
+    assert result.variance == Decimal("1.50")
 
 
 def test_invalid_drcrk_rejected():
@@ -196,7 +197,7 @@ def test_invalid_drcrk_rejected():
         check_debit_credit_balance([{"DRCRK": "X", "HSL": "1"}])
 
 
-# --------------------------------------------------------------------------- rounding (TST-FUN-002)
+# Currency rounding and exchange rates (TST-FUN-002)
 @pytest.mark.parametrize(
     "amount, ccy, expected",
     [("10.125", "INR", "10.12"), ("10.135", "INR", "10.14"), ("1234.5", "JPY", "1234"),
@@ -231,13 +232,13 @@ def test_amount_precision_guard():
     assert exc.value.error_code == "ERR-MAP-011"
 
 
-# --------------------------------------------------------------------------- backoff (TST-FIN-002)
+# Retry backoff (TST-FIN-002)
 @pytest.mark.parametrize("attempt", [1, 2, 3, 4, 5])
 def test_backoff_within_bounds(attempt):
-    rnd = random.Random(attempt)
+    rng = random.Random(attempt)
     for _ in range(200):
-        w = backoff_wait(attempt, rng=rnd.uniform)
-        assert 2.0 <= w <= min(300.0, 2.0 * 2 ** attempt)
+        wait = backoff_wait(attempt, rng=rng.uniform)
+        assert 2.0 <= wait <= min(300.0, 2.0 * 2 ** attempt)
 
 
 def test_backoff_capped_at_300s():
@@ -246,7 +247,7 @@ def test_backoff_capped_at_300s():
 
 
 def test_backoff_upper_bounds_sequence():
-    uppers = [backoff_wait(a, rng=lambda lo, hi: hi) for a in range(1, 6)]
+    uppers = [backoff_wait(attempt, rng=lambda lo, hi: hi) for attempt in range(1, 6)]
     assert uppers == [4.0, 8.0, 16.0, 32.0, 64.0]
 
 
@@ -255,10 +256,10 @@ def test_backoff_rejects_attempt_zero():
         backoff_wait(0)
 
 
-# --------------------------------------------------------------------------- idempotency (TST-FIN-009)
+# Idempotency keys (TST-FIN-009)
 def test_idempotency_key_deterministic_and_distinct():
-    k1 = idempotency_key("gl", "MC01-2025-100000123-1", 1)
-    k2 = idempotency_key("gl", "MC01-2025-100000123-1", 1)
-    k3 = idempotency_key("gl", "MC01-2025-100000123-1", 2)
-    assert k1 == k2 and k1 != k3
-    assert len(k1) == 64 and all(c in "0123456789abcdef" for c in k1)
+    first = idempotency_key("gl", "MC01-2025-100000123-1", 1)
+    same = idempotency_key("gl", "MC01-2025-100000123-1", 1)
+    next_version = idempotency_key("gl", "MC01-2025-100000123-1", 2)
+    assert first == same and first != next_version
+    assert len(first) == 64 and all(char in "0123456789abcdef" for char in first)

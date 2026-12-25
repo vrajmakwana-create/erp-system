@@ -1,4 +1,4 @@
-"""python -m sim.loader : FinSight Loader loop (metrics on :9103)."""
+"""`python -m sim.loader` runs the FinSight Loader in a loop and serves its metrics on port 9103."""
 import asyncio
 
 from sim.common import metrics
@@ -9,18 +9,18 @@ from sim.loader.worker import SERVICE, run_once
 
 async def main() -> None:
     metrics.serve(9103)
-    rt = Runtime(SERVICE)
-    fs = FinSightClient(rt)
-    rt.log.info("service.process.started", "loader started")
+    runtime = Runtime(SERVICE)
+    finsight = FinSightClient(runtime)
+    runtime.log.info("service.process.started", "loader started")
 
-    async def step(rt: Runtime) -> bool:
-        return await run_once(rt, fs) > 0
+    async def step(runtime: Runtime) -> bool:
+        return await run_once(runtime, finsight) > 0
 
     try:
-        await run_forever(step, rt, idle_seconds=1.0)
+        await run_forever(step, runtime, idle_seconds=1.0)
     finally:
-        await fs.close()
-        await rt.close()
+        await finsight.close()
+        await runtime.close()
 
 
 if __name__ == "__main__":

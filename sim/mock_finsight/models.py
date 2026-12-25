@@ -1,4 +1,4 @@
-"""Tables of the `finsight_mock` database."""
+"""Tables of the `fde_finsight` database, used by the mock FinSight app."""
 from __future__ import annotations
 
 from sqlalchemy import (
@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 metadata = MetaData()
 
+# One row = one issued OAuth access token with its refresh token.
 oauth_tokens = Table(
     "oauth_tokens",
     metadata,
@@ -21,7 +22,7 @@ oauth_tokens = Table(
     Column("revoked", Boolean, nullable=False, server_default="false"),
 )
 
-# Batch-level idempotency (Idempotency-Key header, kept 72 h by FinSight)
+# One row = the stored answer to one batch call, keyed by its Idempotency-Key header (replayed on retry).
 batch_requests = Table(
     "batch_requests",
     metadata,
@@ -33,6 +34,7 @@ batch_requests = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
 
+# One row = one accepted batch with its status, counts and control totals.
 finsight_batches = Table(
     "finsight_batches",
     metadata,
@@ -48,6 +50,7 @@ finsight_batches = Table(
     UniqueConstraint("tenant_id", "batch_id", name="uq_fs_batch_tenant_batch"),
 )
 
+# One row = the outcome of one record in a batch (created, updated, unchanged or rejected).
 record_results = Table(
     "record_results",
     metadata,
@@ -63,7 +66,7 @@ record_results = Table(
     Index("ix_rr_batch", "finsight_batch_id", "record_index"),
 )
 
-# Every record idempotency key ever accepted, with the payload hash (DQ-030 / ERR-LOAD-004)
+# One row = an accepted record idempotency key and its payload hash (a resend with a new payload is rejected).
 record_keys = Table(
     "record_keys",
     metadata,
@@ -73,6 +76,7 @@ record_keys = Table(
     Column("line_item_id", String(40), nullable=False),
 )
 
+# One row = the current version of one journal entry line stored in FinSight.
 journal_entries = Table(
     "journal_entries",
     metadata,

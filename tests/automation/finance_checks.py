@@ -1,4 +1,4 @@
-"""Finance check functions that the test plan (D7) describes but the GL pipeline does not call.
+"""Finance checks from the test plan that the GL pipeline itself does not call.
 
 They live here, next to their tests, so the pipeline code in sim/ contains only what it runs.
 They raise the same TransformationError as sim/common/transforms.py.
@@ -98,7 +98,7 @@ def implied_exchange_rate(amount_lc: Decimal | str, amount_tc: Decimal | str) ->
 
 
 def check_amount_precision(amount: Decimal | str, integer_digits: int = 21) -> Decimal:
-    """Make sure the amount fits DECIMAL(23,2), otherwise raise ERR-MAP-011."""
+    """Round the amount to cents; raise ERR-MAP-011 if it does not fit DECIMAL(23,2)."""
     value = Decimal(str(amount))
     if value.copy_abs() >= Decimal(10) ** integer_digits:
         raise TransformationError("ERR-MAP-011", f"amount {amount} exceeds DECIMAL(23,2)")

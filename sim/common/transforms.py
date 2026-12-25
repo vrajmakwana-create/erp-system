@@ -70,7 +70,7 @@ def document_key(company_code: str, fiscal_year: str | int, document_number: str
     year = str(fiscal_year).strip()
     number = (document_number or "").strip()
     if not company_code or not year or not number:
-        raise TransformationError("ERR-MAP-001", "company code, fiscal year and document number are mandatory")
+        raise TransformationError("ERR-MAP-001", "company code, fiscal year and document number are required")
     if not re.fullmatch(r"\d{4}", year):
         raise TransformationError("ERR-MAP-012", f"fiscal year must be 4 digits, got {year!r}")
     return f"{company_code}-{year}-{alpha_out(number)}"

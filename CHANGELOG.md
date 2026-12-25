@@ -85,3 +85,11 @@ Add the calendar date to each heading when you commit that day's work.
 - Implements 20 GL data quality rules (DQ-001..026, DQ-039), MAP-GL mappings validated against the DST-001 Pydantic contract, the D4 retry and circuit breaker policy, DLQ and replay, Appendix D batch reports, D6 metric names and the 12-field JSON log.
 - Added `run_all.ps1` / `stop_all.ps1`, `python -m sim.cli` (seed data, inject faults, status, DLQ replay) and `monitoring/prometheus.local.yml`.
 - Added `tests/sim/`: 21 end-to-end scenarios mapped to D7 IDs plus unit tests. `tests/automation/transform_reference.py` now re-exports `sim/common/transforms.py`, so tests and pipeline share one implementation.
+
+## Code cleanup
+- The simulation now uses new databases `fde_sap`, `fde_finsight`, `fde_integration` (tests: `fde_*_test`). The old databases are left untouched.
+- Removed columns that were written but never read: `delta_tokens.domain/last_success_at/updated_at`, `batch_runs.report` (the report is in `reports/recon/`), `load_calls.counts`, `acdoca_log.created_at`, `journal_entries.created_at/updated_at`.
+- Moved finance checks the pipeline never calls from `sim/common/transforms.py` to `tests/automation/finance_checks.py`; removed `transform_reference.py` and the unused `OUTPUT_TAX_CODES`.
+- Renamed `sim/common/guardrails.py` to `sim/common/time_windows.py`; `today_ist` moved there so the transformer no longer imports from the mock SAP.
+- Readability pass over `sim/` and `tests/`: plain-English names and comments, long functions split into named steps, duplicated helpers merged. Behaviour unchanged (all 293 tests pass).
+- Added `sim/README.md`, a guide to the code layout.

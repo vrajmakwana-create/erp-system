@@ -1,6 +1,5 @@
-"""Master data and lookup tables shared by mock SAP (to generate data) and the Transformation Engine
-(to validate it). In production the lookups come from D3 Lookups L-01..L-09 and the master-data cache
-fed by SRC-004/SRC-005; here they are a small fixed set.
+"""Master data and lookup tables shared by mock SAP (to generate data) and the transformer (to
+validate it). In production these come from SAP master data; here they are a small fixed set.
 """
 from __future__ import annotations
 
@@ -11,7 +10,7 @@ PROVIDER_GL = "ZI_JOURNALENTRYITEM_ODP"
 SOURCE_SYSTEM = {"DEV": "S4H-MER-DEV", "QAS": "S4H-MER-QAS", "PRD": "S4H-MER-PRD"}
 TRANSFORM_VERSION = "1.0.0"
 
-# Kafka topic names from the design baseline, implemented as rows in integration.message_queue
+# Kafka topic names. Locally each message is a row in fde_integration.message_queue.
 TOPIC_RAW = "sap.raw.gl.v1"
 TOPIC_READY = "finsight.ready.gl.v1"
 TOPIC_DLQ = "dlq.gl.v1"
@@ -27,7 +26,7 @@ _TENANTS = {"MC01": "TNT-MER-MC01", "MC02": "TNT-MER-MC02", "MC03": "TNT-MER-MC0
 
 
 def tenant_for(company_code: str, environment: str) -> str | None:
-    """MAP-GL-014 tenant_map, with the -SBX suffix outside production."""
+    """FinSight tenant id of a company code (None if unknown), with a -SBX suffix outside PRD."""
     base = _TENANTS.get(company_code)
     if base is None:
         return None
@@ -35,10 +34,11 @@ def tenant_for(company_code: str, environment: str) -> str | None:
 
 
 def all_tenants(environment: str) -> list[str]:
-    return [tenant_for(cc, environment) for cc in _TENANTS]  # type: ignore[misc]
+    """Tenant ids of all company codes for `environment`."""
+    return [tenant_for(company_code, environment) for company_code in _TENANTS]  # type: ignore[misc]
 
 
-# Chart of accounts MCOA (ALPHA_OUT form) -> (accountClass, description). MAP-GL-004 / MAP-GL-023.
+# Chart of accounts MCOA: GL account without leading zeros -> (accountClass, description)
 COA: dict[str, tuple[str, str]] = {
     "113100": ("ASSET", "Bank - HDFC current account"),
     "135110": ("ASSET", "CGST input credit"),
@@ -56,7 +56,7 @@ COA: dict[str, tuple[str, str]] = {
     "620000": ("EXPENSE", "Power and fuel"),
 }
 
-# Cost centres (controlling area MCCA) with validity, MAP-GL-009 / DQ-018
+# Cost centres of controlling area MCCA -> (valid from, valid to). Checked by rule DQ-018.
 COST_CENTRES: dict[str, tuple[date, date]] = {
     "110100": (date(2020, 1, 1), date(9999, 12, 31)),
     "110200": (date(2020, 1, 1), date(9999, 12, 31)),
@@ -67,7 +67,7 @@ COST_CENTRES: dict[str, tuple[date, date]] = {
 }
 PROFIT_CENTRES = {"101000", "102000", "201000", "301000"}
 
-# Lookups L-03, document type map (MAP-GL-012)
+# SAP document type (BLART) -> FinSight documentType
 DOC_TYPE_MAP: dict[str, str] = {
     "SA": "GENERAL_JOURNAL",
     "AB": "CLEARING",
@@ -87,7 +87,7 @@ DOC_TYPE_MAP: dict[str, str] = {
     "ZB": "BANK_STATEMENT",
 }
 
-# Lookups L-04, GST transaction keys (KTOSL) -> component (MAP-GL-021/022)
+# GST transaction key (SAP field KTOSL) -> GST component. JI* keys are input tax, JO* output tax.
 GST_KTOSL: dict[str, str] = {
     "JIC": "cgst", "JIS": "sgst", "JII": "igst", "JIU": "utgst",
     "JOC": "cgst", "JOS": "sgst", "JOI": "igst", "JOU": "utgst",
@@ -95,4 +95,5 @@ GST_KTOSL: dict[str, str] = {
 INPUT_TAX_CODES = {"G1", "G2"}  # input tax codes: GST paid can be claimed back (ITC)
 
 ISO_4217 = {"INR", "USD", "EUR", "GBP", "JPY", "KWD", "BHD", "SGD", "AED", "CNY"}
-CURRENCY_TYPOS = {"RS": "INR", "RS.": "INR", "INR.": "INR", "RUPEES": "INR"}  # DQ-006 fix table
+# Common misspellings of INR and their correction (data-quality rule DQ-006)
+CURRENCY_TYPOS = {"RS": "INR", "RS.": "INR", "INR.": "INR", "RUPEES": "INR"}

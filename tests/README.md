@@ -76,7 +76,7 @@ python -m pytest -v
 
 | File | Purpose |
 |---|---|
-| `automation/transform_reference.py` | Reference (oracle) implementations: V3 fiscal period mapping incl. special periods (MAP-GL-011/016), MAP-GL-001 document key and MAP-GL-013 line key, SAP date -> ISO, GSTIN format + check digit, debit/credit balance, half-even currency rounding, implied exchange rate, DECIMAL(23,2) guard, backoff wait, idempotency key, TCURR GDATU inversion. |
+| `automation/finance_checks.py` | Finance checks from the test plan that the GL pipeline does not call: GSTIN format + check digit, GST supply type, debit/credit balance, implied exchange rate, DECIMAL(23,2) guard, TCURR GDATU inversion. The functions the pipeline does use (fiscal periods, document and line keys, SAP dates, rounding, backoff, idempotency key) are tested directly from `sim/common/transforms.py`. |
 | `automation/test_transformations.py` | 79 pytest cases tracing to TST-FUN-001/002/005/011, TST-FIN-002/004/009, TST-REC-001. |
 | `automation/k6_load_test.js` | k6 sketch for DST-001 with `peak` (TST-NFR-001), `concurrency` (TST-NFR-003) and `spike` (TST-NFR-006) scenarios. Run only against SBX tenants or the mock. |
 | `automation/requirements.txt` | Python test dependencies. |

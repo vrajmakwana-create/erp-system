@@ -60,7 +60,7 @@ An extraction agent in the Pune data centre pulls ODP deltas from SAP OData serv
 
 ## Run the simulation locally (no Docker)
 
-The `sim/` package is a working version of the GL pipeline (SRC-001 to DST-001) that runs on a laptop with local PostgreSQL. Mock SAP and mock FinSight follow the OpenAPI specs in `api/`; the pipeline in between applies the D3 mappings, D4 retries, D5 rules and reconciliation, and exports D6 metrics.
+The `sim/` package ([guide](sim/README.md)) is a working version of the GL pipeline (SRC-001 to DST-001) that runs on a laptop with local PostgreSQL. Mock SAP and mock FinSight follow the OpenAPI specs in `api/`; the pipeline in between applies the D3 mappings, D4 retries, D5 rules and reconciliation, and exports D6 metrics.
 
 ```
 mock SAP (:8001) -> extractor -> sap.raw.gl.v1 -> transformer -> finsight.ready.gl.v1 -> loader -> mock FinSight (:8002)
@@ -70,11 +70,11 @@ mock SAP (:8001) -> extractor -> sap.raw.gl.v1 -> transformer -> finsight.ready.
 
 | Production design | Local simulation |
 |---|---|
-| SAP S/4HANA Gateway, ODP | `sim/mock_sap` (FastAPI + database `sap_mock`, append-only change log as ODQ) |
-| Zetheta FinSight | `sim/mock_finsight` (FastAPI + database `finsight_mock`) |
-| Amazon MSK (Kafka) topics | `message_queue` table in database `integration`, same topic names, `FOR UPDATE SKIP LOCKED` consumers |
-| `integration_control` (delta tokens, batch registry) | tables `delta_tokens`, `batch_runs`, `load_calls` in database `integration` |
-| Airflow schedule, blackout calendar | worker loops + `sim/common/guardrails.py` (01:00-04:30 IST, SAP and FinSight maintenance, 30 min ODP interval) |
+| SAP S/4HANA Gateway, ODP | `sim/mock_sap` (FastAPI + database `fde_sap`, append-only change log as ODQ) |
+| Zetheta FinSight | `sim/mock_finsight` (FastAPI + database `fde_finsight`) |
+| Amazon MSK (Kafka) topics | `message_queue` table in database `fde_integration`, same topic names, `FOR UPDATE SKIP LOCKED` consumers |
+| `integration_control` (delta tokens, batch registry) | tables `delta_tokens`, `batch_runs`, `load_calls` in database `fde_integration` |
+| Airflow schedule, blackout calendar | worker loops + `sim/common/time_windows.py` (01:00-04:30 IST, SAP and FinSight maintenance, 30 min ODP interval) |
 
 ### One-time setup
 
@@ -82,7 +82,7 @@ mock SAP (:8001) -> extractor -> sap.raw.gl.v1 -> transformer -> finsight.ready.
 python -m venv venv
 .\venv\Scripts\pip install -r requirements.txt
 copy .env.example .env          # then set the PostgreSQL password in the three *_DB_URL lines
-psql -U postgres -c "CREATE DATABASE sap_mock;" -c "CREATE DATABASE finsight_mock;" -c "CREATE DATABASE integration;"
+psql -U postgres -c "CREATE DATABASE fde_sap;" -c "CREATE DATABASE fde_finsight;" -c "CREATE DATABASE fde_integration;"
 .\venv\Scripts\python.exe -m sim.cli init-db
 ```
 
@@ -115,7 +115,7 @@ The extractor pulls at most once per `EXTRACT_INTERVAL_MINUTES` (30 in `.env.exa
 .\venv\Scripts\python.exe -m pytest           # unit tests + 21 end-to-end scenarios
 ```
 
-The end-to-end tests create their own databases (`*_test`) on the same PostgreSQL server and start the mocks in-process on ports 18001/18002.
+The end-to-end tests create their own databases (`fde_sap_test`, `fde_finsight_test`, `fde_integration_test`) on the same PostgreSQL server and start the mocks in-process on ports 18001/18002.
 
 ### Monitoring (optional)
 
@@ -135,6 +135,7 @@ mappings/       Field mapping specification (.md and .xlsx)
 monitoring/     Grafana dashboard JSON, Prometheus rules, Alertmanager routes, log schema
 runbooks/       D8 deployment runbook and incident runbooks RB-01..RB-17
 sim/            runnable simulation: mock SAP, mock FinSight, extractor, transformer, loader, reconciler, CLI
+                (start with sim/README.md)
 stakeholder/    D9 communication plan and three audience documents
 tests/          Test scenarios by category, automation examples, sim/ end-to-end tests
 tools/          Consistency checker

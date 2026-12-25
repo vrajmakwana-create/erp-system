@@ -1,12 +1,13 @@
-"""Mock SAP S/4HANA Gateway exposing SRC-001 (ODP-based OData for ZI_JOURNALENTRYITEM_ODP).
+"""Mock SAP S/4HANA Gateway: serves journal entry lines the way SAP's OData delta service does.
 
-Run:  uvicorn sim.mock_sap.app:app --port 8001
+The extraction agent reads from this app. Run:  uvicorn sim.mock_sap.app:app --port 8001
 
-OData behaviour (api/API_SAP_Source.yaml, SRC-001):
-- first call without a token = initial load; later calls pass `!deltatoken='<token>'`;
-- pages of `$top` rows (max 50,000), `__next` carries `$skiptoken`, the last page carries `__delta`;
-- `$inlinecount=allpages` returns `__count` for the whole request so the client can check integrity.
-Simulation controls under /admin (not part of SAP): generate postings, inject faults, reset.
+OData behaviour (contract in api/API_SAP_Source.yaml):
+- the first call without a token is the initial load; later calls pass `!deltatoken='<token>'`;
+- results come in pages of `$top` rows (max 50,000); `__next` carries a `$skiptoken` for the next page
+  and the last page carries `__delta` with the token for the next delta call;
+- `$inlinecount=allpages` returns `__count` for the whole request so the client can check it got every row.
+The /admin endpoints are simulation controls, not part of SAP: generate postings, inject faults, reset.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import random
 import re
 import secrets
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -38,15 +39,21 @@ MAX_TOP = 50000
 
 security = HTTPBasic(auto_error=False)
 
+# Matches a company code filter such as "RBUKRS eq 'MC01'" in $filter
+_COMPANY_CODE_FILTER = re.compile(r"RBUKRS eq '([A-Z0-9]{4})'")
+
 
 class FaultState:
+    """A fault injected through /admin/faults, applied to the next `remaining` OData calls."""
+
     def __init__(self) -> None:
         self.mode: Optional[str] = None
         self.remaining = 0
-        self.skip = 0
-        self.delay = 65.0
+        self.skip = 0  # number of calls that still succeed before the fault starts
+        self.delay = 65.0  # seconds to hang in "timeout" mode
 
     def take(self) -> Optional[str]:
+        """Return the fault mode for this call, or None if the call should succeed."""
         if not self.mode or self.remaining <= 0:
             return None
         if self.skip > 0:
@@ -72,34 +79,41 @@ app = FastAPI(title="Mock SAP S/4HANA (SRC-001)", lifespan=lifespan)
 
 
 def sap_error(status: int, code: str, message: str) -> JSONResponse:
+    """Error response in the SAP Gateway JSON format."""
     return JSONResponse(
         status_code=status,
         content={"error": {"code": code, "message": {"lang": "en", "value": message}}},
     )
 
 
-def check_auth(creds: Optional[HTTPBasicCredentials] = Depends(security)) -> None:
-    s = get_settings()
-    ok = creds is not None and secrets.compare_digest(creds.username, s.sap_user) and secrets.compare_digest(
-        creds.password, s.sap_password
+def check_auth(credentials: Optional[HTTPBasicCredentials] = Depends(security)) -> None:
+    """Check the basic auth user and password of the technical user; raises 401 otherwise."""
+    settings = get_settings()
+    authorised = (
+        credentials is not None
+        and secrets.compare_digest(credentials.username, settings.sap_user)
+        and secrets.compare_digest(credentials.password, settings.sap_password)
     )
-    if not ok:
+    if not authorised:
         raise HTTPException(status_code=401, detail="Logon failed for technical user",
                             headers={"WWW-Authenticate": 'Basic realm="SAP NetWeaver"'})
 
 
 def encode_token(seq: int) -> str:
+    """Delta token for a change sequence number, for example 42 -> "D000000000042"."""
     return f"D{seq:012d}"
 
 
 def decode_token(token: str) -> int:
-    t = token.strip().strip("'")
-    if not re.fullmatch(r"D\d{12}", t):
+    """Change sequence number from a delta token (quotes allowed). Raises ValueError if malformed."""
+    cleaned = token.strip().strip("'")
+    if not re.fullmatch(r"D\d{12}", cleaned):
         raise ValueError(f"unknown delta token {token!r}")
-    return int(t[1:])
+    return int(cleaned[1:])
 
 
 async def apply_fault(request: Request) -> Optional[JSONResponse]:
+    """Apply an injected fault: return an error response, hang, or mark the page to lose a row."""
     mode = request.app.state.faults.take()
     if mode is None:
         return None
@@ -117,7 +131,32 @@ async def apply_fault(request: Request) -> Optional[JSONResponse]:
     return None
 
 
-_FILTER_BUKRS = re.compile(r"RBUKRS eq '([A-Z0-9]{4})'")
+async def _change_seq_range(engine, skiptoken: Optional[str],
+                            deltatoken: Optional[str]) -> tuple[int, int, int]:
+    """Return (lower, upper, offset): rows with change_seq in (lower, upper], starting at row `offset`.
+
+    A skiptoken ("lower-upper-offset") continues a paged request. Otherwise a new request starts at the
+    delta token (or 0 for the initial load) and ends at the newest change. Raises ValueError on bad tokens.
+    """
+    if skiptoken:
+        lower_text, upper_text, offset_text = skiptoken.strip("'").split("-")
+        return int(lower_text), int(upper_text), int(offset_text)
+    lower = decode_token(deltatoken) if deltatoken else 0
+    async with engine.connect() as conn:
+        newest_query = select(func.coalesce(func.max(acdoca_log.c.change_seq), 0))
+        upper = int((await conn.execute(newest_query)).scalar_one())
+    return lower, max(upper, lower), 0
+
+
+def _odata_item(base_url: str, data: dict, change_seq: int) -> dict:
+    """One OData result entry: the SAP line fields plus `__metadata` and ZZ_CHANGE_SEQ."""
+    key = (f"RLDNR='0L',RBUKRS='{data['RBUKRS']}',GJAHR='{data['GJAHR']}',"
+           f"BELNR='{data['BELNR']}',DOCLN='{data['DOCLN']}'")
+    item = {"__metadata": {"id": f"{base_url}({key})", "uri": f"{base_url}({key})",
+                           "type": "ZFI_GL_JOURNALENTRY_ODP_SRV.JournalEntryItemType"}}
+    item.update(data)
+    item["ZZ_CHANGE_SEQ"] = str(change_seq)
+    return item
 
 
 @app.get(GL_SERVICE, dependencies=[Depends(check_auth)])
@@ -136,52 +175,40 @@ async def gl_items(
     top = min(top, MAX_TOP)
     engine = request.app.state.engine
     try:
-        if skiptoken:
-            lower_s, upper_s, offset_s = skiptoken.strip("'").split("-")
-            lower, upper, offset = int(lower_s), int(upper_s), int(offset_s)
-        else:
-            lower = decode_token(deltatoken) if deltatoken else 0
-            offset = 0
-            async with engine.connect() as conn:
-                upper = int((await conn.execute(select(func.coalesce(func.max(acdoca_log.c.change_seq), 0)))).scalar_one())
-            upper = max(upper, lower)
+        lower, upper, offset = await _change_seq_range(engine, skiptoken, deltatoken)
     except ValueError as exc:
         return sap_error(400, "/IWBEP/CM_MGW_RT/004", str(exc))
 
-    m = _FILTER_BUKRS.search(odata_filter or "")
-    cond = [acdoca_log.c.change_seq > lower, acdoca_log.c.change_seq <= upper]
-    if m:
-        cond.append(acdoca_log.c.rbukrs == m.group(1))
+    company_filter = _COMPANY_CODE_FILTER.search(odata_filter or "")
+    conditions = [acdoca_log.c.change_seq > lower, acdoca_log.c.change_seq <= upper]
+    if company_filter:
+        conditions.append(acdoca_log.c.rbukrs == company_filter.group(1))
     async with engine.connect() as conn:
-        total = int((await conn.execute(select(func.count()).select_from(acdoca_log).where(*cond))).scalar_one())
-        rows = (await conn.execute(
-            select(acdoca_log.c.data, acdoca_log.c.change_seq).where(*cond)
+        count_query = select(func.count()).select_from(acdoca_log).where(*conditions)
+        total = int((await conn.execute(count_query)).scalar_one())
+        page_query = (
+            select(acdoca_log.c.data, acdoca_log.c.change_seq)
+            .where(*conditions)
             .order_by(acdoca_log.c.change_seq, acdoca_log.c.rbukrs, acdoca_log.c.gjahr,
                       acdoca_log.c.belnr, acdoca_log.c.docln)
-            .offset(offset).limit(top)
-        )).all()
+            .offset(offset)
+            .limit(top)
+        )
+        rows = (await conn.execute(page_query)).all()
 
     base_url = str(request.base_url).rstrip("/") + GL_SERVICE
-    results = []
-    for data, seq in rows:
-        key = (f"RLDNR='0L',RBUKRS='{data['RBUKRS']}',GJAHR='{data['GJAHR']}',"
-               f"BELNR='{data['BELNR']}',DOCLN='{data['DOCLN']}'")
-        item = {"__metadata": {"id": f"{base_url}({key})", "uri": f"{base_url}({key})",
-                               "type": "ZFI_GL_JOURNALENTRY_ODP_SRV.JournalEntryItemType"}}
-        item.update(data)
-        item["ZZ_CHANGE_SEQ"] = str(seq)
-        results.append(item)
+    results = [_odata_item(base_url, data, change_seq) for data, change_seq in rows]
     if getattr(request.state, "drop_row", False) and results:
         results.pop()  # simulates a truncated package (ERR-EXT-010)
 
-    d: dict = {"results": results}
+    page: dict = {"results": results}
     if inlinecount == "allpages":
-        d["__count"] = str(total)
+        page["__count"] = str(total)
     if offset + len(rows) < total:
-        d["__next"] = f"{base_url}?$skiptoken='{lower}-{upper}-{offset + len(rows)}'"
+        page["__next"] = f"{base_url}?$skiptoken='{lower}-{upper}-{offset + len(rows)}'"
     else:
-        d["__delta"] = f"{base_url}?!deltatoken='{encode_token(upper)}'"
-    return {"d": d}
+        page["__delta"] = f"{base_url}?!deltatoken='{encode_token(upper)}'"
+    return {"d": page}
 
 
 @app.get(RECON_SERVICE, dependencies=[Depends(check_auth)])
@@ -207,22 +234,28 @@ async def document_totals(
             ),
             {"lo": lower, "hi": upper},
         )).all()
-    docs: dict[tuple, dict] = {}
-    for r in rows:
-        k = (r.rbukrs, r.gjahr, r.belnr)
-        doc = docs.setdefault(k, {"RBUKRS": r.rbukrs, "GJAHR": r.gjahr, "BELNR": r.belnr,
-                                  "LineCount": 0, "DebitHSL": Decimal("0"), "CreditHSL": Decimal("0")})
-        doc["LineCount"] += 1
-        hsl = Decimal(r.data["HSL"])
-        if r.data["DRCRK"] == "S":
-            doc["DebitHSL"] += abs(hsl)
+    documents: dict[tuple, dict] = {}
+    for row in rows:
+        document_key = (row.rbukrs, row.gjahr, row.belnr)
+        document = documents.setdefault(document_key, {
+            "RBUKRS": row.rbukrs, "GJAHR": row.gjahr, "BELNR": row.belnr,
+            "LineCount": 0, "DebitHSL": Decimal("0"), "CreditHSL": Decimal("0"),
+        })
+        document["LineCount"] += 1
+        amount = Decimal(row.data["HSL"])
+        if row.data["DRCRK"] == "S":  # S = debit, H = credit
+            document["DebitHSL"] += abs(amount)
         else:
-            doc["CreditHSL"] += abs(hsl)
-    out = [{**d, "DebitHSL": f"{d['DebitHSL']:.2f}", "CreditHSL": f"{d['CreditHSL']:.2f}"} for d in docs.values()]
-    return {"d": {"results": out, "__count": str(len(out))}}
+            document["CreditHSL"] += abs(amount)
+    results = [
+        {**document, "DebitHSL": f"{document['DebitHSL']:.2f}", "CreditHSL": f"{document['CreditHSL']:.2f}"}
+        for document in documents.values()
+    ]
+    return {"d": {"results": results, "__count": str(len(results))}}
 
 
-# ----------------------------------------------------------------------------- simulation controls
+# Simulation controls
+
 class GenerateRequest(BaseModel):
     count: int = Field(10, ge=0, le=100000)
     bad_ratio: float = Field(0.0, ge=0, le=1)
@@ -235,8 +268,9 @@ class GenerateRequest(BaseModel):
     seed: Optional[int] = None
 
 
-async def _next_belnr(conn, bukrs: str, gjahr: int) -> int:
-    r = await conn.execute(
+async def _next_document_number(conn, company_code: str, fiscal_year: int) -> int:
+    """Take the next document number for a company code and year (numbers start at 100000001)."""
+    result = await conn.execute(
         text(
             """
             INSERT INTO number_ranges (rbukrs, gjahr, next_number) VALUES (:b, :g, 100000002)
@@ -244,87 +278,109 @@ async def _next_belnr(conn, bukrs: str, gjahr: int) -> int:
             RETURNING next_number - 1
             """
         ),
-        {"b": bukrs, "g": f"{gjahr:04d}"},
+        {"b": company_code, "g": f"{fiscal_year:04d}"},
     )
-    return int(r.scalar_one())
+    return int(result.scalar_one())
 
 
 async def _insert_lines(conn, lines: list[dict]) -> int:
-    seq = int((await conn.execute(text("SELECT nextval('acdoca_change_seq')"))).scalar_one())
+    """Store lines under one new change sequence number and return that number."""
+    change_seq = int((await conn.execute(text("SELECT nextval('acdoca_change_seq')"))).scalar_one())
     await conn.execute(
         acdoca_log.insert(),
-        [{"change_seq": seq, "rbukrs": ln["RBUKRS"], "gjahr": ln["GJAHR"], "belnr": ln["BELNR"],
-          "docln": ln["DOCLN"], "data": ln} for ln in lines],
+        [{"change_seq": change_seq, "rbukrs": line["RBUKRS"], "gjahr": line["GJAHR"], "belnr": line["BELNR"],
+          "docln": line["DOCLN"], "data": line} for line in lines],
     )
-    return seq
+    return change_seq
+
+
+def _pick_template(rng: random.Random, bad_kind: Optional[str]) -> str:
+    """Choose a document template that can carry the requested defect."""
+    if bad_kind in ("missing_cost_centre", "unknown_cost_centre", "unknown_account"):
+        return rng.choice(("vendor_invoice", "general_journal"))
+    if bad_kind == "gst_mix":
+        return "vendor_invoice"
+    return rng.choice(gen.TEMPLATES)
+
+
+async def _post_document(conn, rng: random.Random, req: GenerateRequest, company_code: str,
+                         bad_kind: Optional[str], today: date, timestamp: str) -> dict:
+    """Generate and store one document; return its summary for the /admin/generate response."""
+    # Keep the random calls in this order so the same seed gives the same documents.
+    template = _pick_template(rng, bad_kind)
+    special = bad_kind is None and template == "general_journal" and rng.random() < req.special_ratio * 4
+    posting_date, document_date, fiscal_year, period = gen.plan_dates(rng, today, bad_kind or "", special)
+    document_number = await _next_document_number(conn, company_code, fiscal_year)
+    header = gen.header_for(rng, company_code, fiscal_year, document_number, template, posting_date,
+                            document_date, period, fx=rng.random() < req.fx_ratio)
+    lines = gen.build_document(rng, header, template, bad_kind=bad_kind,
+                               inter_state=rng.random() < 0.3, timestamp=timestamp)
+    await _insert_lines(conn, lines)
+    return {"documentKey": f"{company_code}-{fiscal_year}-{document_number}", "template": template,
+            "badKind": bad_kind, "expectedRule": gen.BAD_KINDS.get(bad_kind or ""),
+            "specialPeriod": period if period > 12 else None, "lines": len(lines)}
+
+
+async def _post_reversals(conn, rng: random.Random, reversal_count: int, today: date,
+                          timestamp: str) -> list[dict]:
+    """Reverse up to `reversal_count` random general journal documents that are not reversed yet."""
+    candidates = (await conn.execute(text(
+        """
+        SELECT rbukrs, gjahr, belnr FROM (
+            SELECT DISTINCT ON (rbukrs, gjahr, belnr, docln) rbukrs, gjahr, belnr, data
+              FROM acdoca_log ORDER BY rbukrs, gjahr, belnr, docln, change_seq DESC) cur
+         GROUP BY rbukrs, gjahr, belnr
+        HAVING bool_and(data->>'XREVERSED' = '' AND data->>'XREVERSING' = '')
+           AND bool_and(data->>'BLART' = 'SA')
+        """
+    ))).all()
+    created = []
+    for candidate in rng.sample(candidates, min(reversal_count, len(candidates))):
+        current_lines = (await conn.execute(text(
+            """
+            SELECT DISTINCT ON (docln) data FROM acdoca_log
+             WHERE rbukrs = :b AND gjahr = :g AND belnr = :n ORDER BY docln, change_seq DESC
+            """
+        ), {"b": candidate.rbukrs, "g": candidate.gjahr, "n": candidate.belnr})).scalars().all()
+        fiscal_year, _ = gen.fiscal_year_and_period(today)
+        new_number = await _next_document_number(conn, candidate.rbukrs, fiscal_year)
+        reversing_lines, updated_originals = gen.build_reversal(
+            list(current_lines), new_number, today, timestamp)
+        await _insert_lines(conn, reversing_lines)
+        await _insert_lines(conn, updated_originals)
+        created.append({"documentKey": f"{candidate.rbukrs}-{fiscal_year}-{new_number}",
+                        "template": "reversal",
+                        "reverses": f"{candidate.rbukrs}-{candidate.gjahr}-{int(candidate.belnr)}",
+                        "badKind": None, "lines": len(reversing_lines)})
+    return created
 
 
 @app.post("/admin/generate")
 async def generate(req: GenerateRequest, request: Request):
     """Simulate users posting in SAP: creates `count` documents (plus reversals)."""
     rng = random.Random(req.seed)
-    ccs = req.company_codes or list(gen.COMPANY_CODES)
+    company_codes = req.company_codes or list(gen.COMPANY_CODES)
     kinds = req.bad_kinds or list(gen.BAD_KINDS)
-    unknown = [k for k in kinds if k not in gen.BAD_KINDS]
+    unknown = [kind for kind in kinds if kind not in gen.BAD_KINDS]
     if unknown:
         raise HTTPException(422, f"unknown bad_kinds {unknown}; allowed {list(gen.BAD_KINDS)}")
-    n_bad = req.bad_count if req.bad_count is not None else round(req.count * req.bad_ratio)
-    n_bad = min(n_bad, req.count)
-    bad_idx = set(rng.sample(range(req.count), n_bad)) if n_bad else set()
+    bad_total = req.bad_count if req.bad_count is not None else round(req.count * req.bad_ratio)
+    bad_total = min(bad_total, req.count)
+    bad_indexes = set(rng.sample(range(req.count), bad_total)) if bad_total else set()
     today = today_ist()
-    now_ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     created: list[dict] = []
 
     async with request.app.state.gen_lock, request.app.state.engine.begin() as conn:
         for i in range(req.count):
-            bukrs = rng.choice(ccs)
-            bad_kind = rng.choice(kinds) if i in bad_idx else None
-            if bad_kind in ("missing_cost_centre", "unknown_cost_centre", "unknown_account"):
-                template = rng.choice(("vendor_invoice", "general_journal"))
-            elif bad_kind == "gst_mix":
-                template = "vendor_invoice"
-            else:
-                template = rng.choice(gen.TEMPLATES)
-            special = bad_kind is None and template == "general_journal" and rng.random() < req.special_ratio * 4
-            budat, bldat, gjahr, poper = gen.plan_dates(rng, today, bad_kind or "", special)
-            belnr = await _next_belnr(conn, bukrs, gjahr)
-            header = gen.header_for(rng, bukrs, gjahr, belnr, template, budat, bldat, poper,
-                                    fx=rng.random() < req.fx_ratio)
-            lines = gen.build_document(rng, header, template, bad_kind=bad_kind,
-                                       inter_state=rng.random() < 0.3, timestamp=now_ts)
-            await _insert_lines(conn, lines)
-            created.append({"documentKey": f"{bukrs}-{gjahr}-{belnr}", "template": template,
-                            "badKind": bad_kind, "expectedRule": gen.BAD_KINDS.get(bad_kind or ""),
-                            "specialPeriod": poper if poper > 12 else None, "lines": len(lines)})
+            company_code = rng.choice(company_codes)
+            bad_kind = rng.choice(kinds) if i in bad_indexes else None
+            created.append(await _post_document(conn, rng, req, company_code, bad_kind, today, timestamp))
 
-        n_rev = round(req.count * req.reversal_ratio)
-        if n_rev:
-            candidates = (await conn.execute(text(
-                """
-                SELECT rbukrs, gjahr, belnr FROM (
-                    SELECT DISTINCT ON (rbukrs, gjahr, belnr, docln) rbukrs, gjahr, belnr, data
-                      FROM acdoca_log ORDER BY rbukrs, gjahr, belnr, docln, change_seq DESC) cur
-                 GROUP BY rbukrs, gjahr, belnr
-                HAVING bool_and(data->>'XREVERSED' = '' AND data->>'XREVERSING' = '')
-                   AND bool_and(data->>'BLART' = 'SA')
-                """
-            ))).all()
-            for c in rng.sample(candidates, min(n_rev, len(candidates))):
-                cur = (await conn.execute(text(
-                    """
-                    SELECT DISTINCT ON (docln) data FROM acdoca_log
-                     WHERE rbukrs = :b AND gjahr = :g AND belnr = :n ORDER BY docln, change_seq DESC
-                    """
-                ), {"b": c.rbukrs, "g": c.gjahr, "n": c.belnr})).scalars().all()
-                gjahr, _ = gen.fiscal_for(today)
-                new_belnr = await _next_belnr(conn, c.rbukrs, gjahr)
-                rev, upd = gen.build_reversal(list(cur), new_belnr, today, now_ts)
-                await _insert_lines(conn, rev)
-                await _insert_lines(conn, upd)
-                created.append({"documentKey": f"{c.rbukrs}-{gjahr}-{new_belnr}", "template": "reversal",
-                                "reverses": f"{c.rbukrs}-{c.gjahr}-{int(c.belnr)}", "badKind": None,
-                                "lines": len(rev)})
-    return {"created": len(created), "bad": n_bad, "documents": created}
+        reversal_count = round(req.count * req.reversal_ratio)
+        if reversal_count:
+            created.extend(await _post_reversals(conn, rng, reversal_count, today, timestamp))
+    return {"created": len(created), "bad": bad_total, "documents": created}
 
 
 class FaultRequest(BaseModel):
@@ -336,26 +392,26 @@ class FaultRequest(BaseModel):
 
 @app.post("/admin/faults")
 async def set_fault(req: FaultRequest, request: Request):
-    f = request.app.state.faults
-    f.mode, f.remaining, f.skip, f.delay = req.mode, req.count, req.skip, req.delay
-    return {"mode": f.mode, "remaining": f.remaining, "skip": f.skip}
+    faults = request.app.state.faults
+    faults.mode, faults.remaining, faults.skip, faults.delay = req.mode, req.count, req.skip, req.delay
+    return {"mode": faults.mode, "remaining": faults.remaining, "skip": faults.skip}
 
 
 @app.delete("/admin/faults")
 async def clear_faults(request: Request):
-    request.app.state.faults.__init__()
+    request.app.state.faults.__init__()  # back to "no fault"
     return {"mode": None}
 
 
 @app.get("/admin/stats")
 async def stats(request: Request):
     async with request.app.state.engine.connect() as conn:
-        r = (await conn.execute(text(
+        summary = (await conn.execute(text(
             "SELECT count(*) AS rows, count(DISTINCT (rbukrs, gjahr, belnr)) AS docs, "
             "coalesce(max(change_seq), 0) AS max_seq FROM acdoca_log"
         ))).one()
-    return {"rows": r.rows, "documents": r.docs, "maxChangeSeq": r.max_seq,
-            "currentToken": encode_token(int(r.max_seq))}
+    return {"rows": summary.rows, "documents": summary.docs, "maxChangeSeq": summary.max_seq,
+            "currentToken": encode_token(int(summary.max_seq))}
 
 
 @app.post("/admin/reset")

@@ -1,9 +1,12 @@
-"""FinSight Loader for DST-001: finsight.ready.gl.v1 -> FinSight, per tenant, max 1,000 records per call.
+"""FinSight Loader: reads finsight.ready.gl.v1 and posts the records to FinSight, per tenant.
 
-Lines of one document always travel in the same call (FinSight checks JE-BALANCE per document).
-Outcomes per call: OK -> per-record results from SUP-03, rejected documents go to dlq.gl.v1;
-DLQ -> every document of the call goes to dlq.gl.v1 with the D4 error code;
-PAUSE -> messages go back to the queue untouched (circuit open, tenant locked, maintenance).
+Each call carries at most `loader_max_records_per_call` records (1,000 by default). All lines of one
+document always travel in the same call, because FinSight checks per document that debits equal credits.
+
+What happens after a call, by Outcome kind:
+- ok: FinSight returns a result per record; documents with a rejected line go to dlq.gl.v1.
+- dlq: every document of the call goes to dlq.gl.v1 with the loader error code.
+- pause: the messages go back to the queue untouched (circuit open, tenant locked, maintenance).
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ from sim.common.time_windows import in_finsight_maintenance, to_ist, utcnow
 from sim.common.models import load_calls
 from sim.common.reference_data import DOMAIN, SOURCE_SYSTEM, TOPIC_DLQ, TOPIC_READY
 from sim.common.runtime import Runtime
-from sim.loader.client import FinSightClient
+from sim.loader.client import FinSightClient, Outcome
 
 SERVICE = "finsight-loader"
 _NUMBER_FIELDS = ("amountLC", "amountTC", "amountGC")
@@ -29,181 +32,238 @@ _GST_FIELDS = ("taxableValue", "cgst", "sgst", "igst", "utgst", "cess")
 
 
 def to_wire(record: dict) -> dict:
-    """Amounts travel as JSON numbers (contract type `number`, scale 2). Values are at most 11 digits
-    with 2 decimals, so the float written by json is exact when read back as Decimal."""
-    je = dict(record["journalEntry"])
-    for f in _NUMBER_FIELDS:
-        je[f] = float(Decimal(je[f]))
-    if je.get("gst"):
-        je["gst"] = {k: (float(Decimal(v)) if k in _GST_FIELDS else v) for k, v in je["gst"].items()}
-    return {**record, "journalEntry": je}
+    """Return a copy of the record with amounts as JSON numbers, as the FinSight contract expects.
+
+    Amounts have at most 11 digits and 2 decimals, so the float json writes reads back exactly as
+    a Decimal.
+    """
+    entry = dict(record["journalEntry"])
+    for name in _NUMBER_FIELDS:
+        entry[name] = float(Decimal(entry[name]))
+    if entry.get("gst"):
+        entry["gst"] = {
+            key: (float(Decimal(value)) if key in _GST_FIELDS else value)
+            for key, value in entry["gst"].items()
+        }
+    return {**record, "journalEntry": entry}
 
 
-async def _loader_batch_id(rt: Runtime) -> str:
-    async with rt.engine.connect() as conn:
+async def _loader_batch_id(runtime: Runtime) -> str:
+    async with runtime.engine.connect() as conn:
         seq = int((await conn.execute(text("SELECT nextval('loader_batch_seq')"))).scalar_one())
-    # Loader batch IDs use suffixes 500-999 so they never equal an extraction batch ID (000-499)
+    # Loader batch IDs use suffixes 500-999 so they never equal an extraction batch ID (000-499).
     return f"BATCH-GL-{to_ist(utcnow()):%Y%m%d%H%M}-{500 + seq % 500:03d}"
 
 
-def _chunks(msgs: list[dict], max_records: int) -> list[list[dict]]:
-    out: list[list[dict]] = []
-    cur: list[dict] = []
+def _chunks(messages: list[dict], max_records: int) -> list[list[dict]]:
+    """Group messages into calls of at most `max_records` records without splitting a message."""
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
     size = 0
-    for m in msgs:
-        n = len(m["payload"]["records"])
-        if cur and size + n > max_records:
-            out.append(cur)
-            cur, size = [], 0
-        cur.append(m)
-        size += n
-    if cur:
-        out.append(cur)
-    return out
+    for message in messages:
+        record_count = len(message["payload"]["records"])
+        if current and size + record_count > max_records:
+            chunks.append(current)
+            current, size = [], 0
+        current.append(message)
+        size += record_count
+    if current:
+        chunks.append(current)
+    return chunks
 
 
-async def _dead_letter(rt: Runtime, msgs: list[dict], code: str, detail) -> None:
-    async with rt.engine.begin() as conn:
-        for m in msgs:
-            await queue.publish(conn, TOPIC_DLQ, m["msg_key"], {
-                "stage": "load", "documentId": m["payload"]["documentId"], "companyCode": m["payload"]["companyCode"],
-                "tenantId": m["payload"]["tenantId"], "control": m["payload"]["control"],
-                "readyMessageId": m["id"], "ready": m["payload"],
-            }, m["batch_id"], m["correlation_id"], status="PARKED", error_code=code, error_detail=detail)
-            await queue.ack(conn, [m["id"]], {"route": "DLQ", "errorCode": code}, status="FAILED")
-    for m in msgs:
-        metrics.errors_total.labels(DOMAIN, m["payload"]["companyCode"], error_class(code), code).inc()
-        rt.log.error("load.record.dead_lettered", f"{m['payload']['documentId']} -> dlq.gl.v1 ({code})",
-                     correlation_id=m["correlation_id"], batch_id=m["batch_id"], company_code=m["payload"]["companyCode"],
-                     record_count=len(m["payload"]["records"]), error_code=code, sap_document=m["payload"]["documentId"])
+async def _dead_letter(runtime: Runtime, messages: list[dict], code: str, detail) -> None:
+    """Park the messages in dlq.gl.v1 with `code`, mark them FAILED, then count and log each one."""
+    async with runtime.engine.begin() as conn:
+        for message in messages:
+            payload = message["payload"]
+            await queue.publish(conn, TOPIC_DLQ, message["msg_key"], {
+                "stage": "load", "documentId": payload["documentId"], "companyCode": payload["companyCode"],
+                "tenantId": payload["tenantId"], "control": payload["control"],
+                "readyMessageId": message["id"], "ready": payload,
+            }, message["batch_id"], message["correlation_id"], status="PARKED", error_code=code,
+                error_detail=detail)
+            await queue.ack(conn, [message["id"]], {"route": "DLQ", "errorCode": code}, status="FAILED")
+    for message in messages:
+        payload = message["payload"]
+        company_code = payload["companyCode"]
+        metrics.errors_total.labels(DOMAIN, company_code, error_class(code), code).inc()
+        runtime.log.error("load.record.dead_lettered", f"{payload['documentId']} -> dlq.gl.v1 ({code})",
+                          correlation_id=message["correlation_id"], batch_id=message["batch_id"],
+                          company_code=company_code, record_count=len(payload["records"]),
+                          error_code=code, sap_document=payload["documentId"])
 
 
-async def _load_chunk(rt: Runtime, fs: FinSightClient, tenant: str, chunk: list[dict]) -> str:
-    records = [to_wire(r) for m in chunk for r in m["payload"]["records"]]
-    batch_id = await _loader_batch_id(rt)
-    corr = chunk[0]["correlation_id"]
-    body = {"batchId": batch_id, "sourceSystem": SOURCE_SYSTEM[rt.settings.environment], "domain": "gl",
-            "extractedAt": min(m["payload"]["extractedAt"] for m in chunk), "recordCount": len(records),
-            "records": records}
-    raw = json.dumps(body, separators=(",", ":")).encode()
-    # Batch key: one per call. Retries of this call reuse it (FinSight replays the stored response);
-    # a later call with the same records gets a new key and record-level keys make it UNCHANGED.
-    idem = hashlib.sha256((batch_id + "|" + "|".join(sorted(r["idempotencyKey"] for r in records))).encode()).hexdigest()
-    t0 = time.perf_counter()
-    outcome = await fs.post_batch(tenant, raw, idem, batch_id, corr)
-    ms = int((time.perf_counter() - t0) * 1000)
+def _sort_results(chunk: list[dict], results_by_line: dict, batch_id: str,
+                  finsight_batch_id) -> tuple[dict[int, dict], dict[str, list[tuple[dict, dict]]]]:
+    """Split the chunk's messages into loaded ones and ones with a rejected line.
 
-    counts = None
-    fs_batch = None
-    if outcome.kind == "ok":
-        fs_batch = outcome.body.get("finsightBatchId")
-        status = await fs.batch_status(tenant, batch_id)
-        counts = status["counts"] if status else None
-        results = await fs.batch_records(tenant, batch_id)
-        by_line = {r["businessKey"]: r for r in results}
-        ok_results: dict[int, dict] = {}
-        rejected: dict[str, list[dict]] = defaultdict(list)
-        for m in chunk:
-            tally = {"created": 0, "updated": 0, "unchanged": 0}
-            rej = None
-            for rec in m["payload"]["records"]:
-                res = by_line.get(rec["journalEntry"]["lineItemId"])
-                if res is None:
-                    continue
-                if res["outcome"] == "REJECTED":
-                    rej = res
-                else:
-                    tally[res["outcome"].lower()] += 1
-            if rej is not None:
-                rejected[FINSIGHT_CODE_TO_ERR.get(rej.get("errorCode") or "", "ERR-LOAD-003")].append((m, rej))
+    Returns (ack results by message id, rejected (message, result) pairs by loader error code).
+    A document with any rejected line counts as rejected as a whole.
+    """
+    loaded_results: dict[int, dict] = {}
+    rejected: dict[str, list[tuple[dict, dict]]] = defaultdict(list)
+    for message in chunk:
+        tally = {"created": 0, "updated": 0, "unchanged": 0}
+        rejection = None
+        for record in message["payload"]["records"]:
+            result = results_by_line.get(record["journalEntry"]["lineItemId"])
+            if result is None:
+                continue
+            if result["outcome"] == "REJECTED":
+                rejection = result
             else:
-                ok_results[m["id"]] = {"route": "LOADED", "loaderBatchId": batch_id, "finsightBatchId": fs_batch, **tally}
-        async with rt.engine.begin() as conn:
-            await queue.ack_each(conn, ok_results)
-        for code, items in rejected.items():
-            await _dead_letter(rt, [m for m, _ in items], code, [r for _, r in items])
-            if code == "ERR-LOAD-004":
-                rt.log.error("load.duplicate.alert", "DUPLICATE_ENTRY with a different payload (DQ-030): not overwritten",
-                             correlation_id=corr, batch_id=batch_id, error_code=code)
-        loaded = [m for m in chunk if m["id"] in ok_results]
-        for m in loaded:
-            cc = m["payload"]["companyCode"]
-            metrics.records_processed.labels(DOMAIN, cc, "load").inc(len(m["payload"]["records"]))
-            metrics.last_load_ts.labels(DOMAIN, cc).set(time.time())
-        rt.log.info("load.batch.completed", f"{tenant}: {len(loaded)} documents loaded, "
-                    f"{sum(len(v) for v in rejected.values())} rejected, counts {counts}",
-                    correlation_id=corr, batch_id=batch_id, record_count=len(records), duration_ms=ms,
-                    attempts=outcome.attempts, tenant=tenant)
-    elif outcome.kind == "dlq":
-        await _dead_letter(rt, chunk, outcome.error_code, {"message": outcome.message, "status": outcome.status,
-                                                           "timeline": outcome.timeline})
-    else:
-        async with rt.engine.begin() as conn:
-            await queue.release(conn, [m["id"] for m in chunk])
-        rt.log.warn("load.tenant.paused", f"{tenant}: {outcome.message}; {len(chunk)} documents returned to queue",
-                    correlation_id=corr, batch_id=batch_id, error_code=outcome.error_code, tenant=tenant)
+                tally[result["outcome"].lower()] += 1
+        if rejection is not None:
+            code = FINSIGHT_CODE_TO_ERR.get(rejection.get("errorCode") or "", "ERR-LOAD-003")
+            rejected[code].append((message, rejection))
+        else:
+            loaded_results[message["id"]] = {"route": "LOADED", "loaderBatchId": batch_id,
+                                             "finsightBatchId": finsight_batch_id, **tally}
+    return loaded_results, rejected
 
-    async with rt.engine.begin() as conn:
+
+async def _finish_loaded_chunk(runtime: Runtime, finsight: FinSightClient, tenant: str, chunk: list[dict],
+                               batch_id: str, record_count: int, outcome: Outcome, correlation_id: str,
+                               duration_ms: int) -> str:
+    """Handle an accepted call: acknowledge loaded documents, dead-letter rejected ones.
+
+    Returns the FinSight batch ID.
+    """
+    finsight_batch_id = outcome.body.get("finsightBatchId")
+    status = await finsight.batch_status(tenant, batch_id)
+    counts = status["counts"] if status else None
+    results = await finsight.batch_records(tenant, batch_id)
+    results_by_line = {result["businessKey"]: result for result in results}
+    loaded_results, rejected = _sort_results(chunk, results_by_line, batch_id, finsight_batch_id)
+
+    async with runtime.engine.begin() as conn:
+        await queue.ack_each(conn, loaded_results)
+    for code, items in rejected.items():
+        await _dead_letter(runtime, [message for message, _ in items], code, [result for _, result in items])
+        if code == "ERR-LOAD-004":
+            runtime.log.error("load.duplicate.alert",
+                              "DUPLICATE_ENTRY with a different payload (DQ-030): not overwritten",
+                              correlation_id=correlation_id, batch_id=batch_id, error_code=code)
+
+    loaded = [message for message in chunk if message["id"] in loaded_results]
+    for message in loaded:
+        company_code = message["payload"]["companyCode"]
+        metrics.records_processed.labels(DOMAIN, company_code, "load").inc(len(message["payload"]["records"]))
+        metrics.last_load_ts.labels(DOMAIN, company_code).set(time.time())
+    rejected_count = sum(len(items) for items in rejected.values())
+    runtime.log.info("load.batch.completed",
+                     f"{tenant}: {len(loaded)} documents loaded, {rejected_count} rejected, counts {counts}",
+                     correlation_id=correlation_id, batch_id=batch_id, record_count=record_count,
+                     duration_ms=duration_ms, attempts=outcome.attempts, tenant=tenant)
+    return finsight_batch_id
+
+
+async def _load_chunk(runtime: Runtime, finsight: FinSightClient, tenant: str, chunk: list[dict]) -> str:
+    """Send one chunk to FinSight, route the result and record the call. Returns the Outcome kind."""
+    records = [to_wire(record) for message in chunk for record in message["payload"]["records"]]
+    batch_id = await _loader_batch_id(runtime)
+    correlation_id = chunk[0]["correlation_id"]
+    body = {"batchId": batch_id, "sourceSystem": SOURCE_SYSTEM[runtime.settings.environment], "domain": "gl",
+            "extractedAt": min(message["payload"]["extractedAt"] for message in chunk),
+            "recordCount": len(records), "records": records}
+    raw_body = json.dumps(body, separators=(",", ":")).encode()
+    # One batch key per call. Retries of this call reuse it (FinSight replays the stored response);
+    # a later call with the same records gets a new key, and record-level keys make them UNCHANGED.
+    record_keys = "|".join(sorted(record["idempotencyKey"] for record in records))
+    idempotency_key = hashlib.sha256((batch_id + "|" + record_keys).encode()).hexdigest()
+    started = time.perf_counter()
+    outcome = await finsight.post_batch(tenant, raw_body, idempotency_key, batch_id, correlation_id)
+    duration_ms = int((time.perf_counter() - started) * 1000)
+
+    finsight_batch_id = None
+    if outcome.kind == "ok":
+        finsight_batch_id = await _finish_loaded_chunk(
+            runtime, finsight, tenant, chunk, batch_id, len(records), outcome, correlation_id, duration_ms)
+    elif outcome.kind == "dlq":
+        detail = {"message": outcome.message, "status": outcome.status, "timeline": outcome.timeline}
+        await _dead_letter(runtime, chunk, outcome.error_code, detail)
+    else:
+        async with runtime.engine.begin() as conn:
+            await queue.release(conn, [message["id"] for message in chunk])
+        runtime.log.warn("load.tenant.paused",
+                         f"{tenant}: {outcome.message}; {len(chunk)} documents returned to queue",
+                         correlation_id=correlation_id, batch_id=batch_id, error_code=outcome.error_code,
+                         tenant=tenant)
+
+    call_outcome = outcome.kind.upper() if outcome.kind != "pause" else "PAUSED"
+    async with runtime.engine.begin() as conn:
         await conn.execute(load_calls.insert().values(
-            loader_batch_id=batch_id, tenant_id=tenant, finsight_batch_id=fs_batch, record_count=len(records),
-            outcome=outcome.kind.upper() if outcome.kind != "pause" else "PAUSED", error_code=outcome.error_code))
+            loader_batch_id=batch_id, tenant_id=tenant, finsight_batch_id=finsight_batch_id,
+            record_count=len(records), outcome=call_outcome, error_code=outcome.error_code))
     return outcome.kind
 
 
-async def run_once(rt: Runtime, fs: FinSightClient, limit: int = 200, now=None) -> int:
+async def _release(runtime: Runtime, message_ids: list[int]) -> None:
+    async with runtime.engine.begin() as conn:
+        await queue.release(conn, message_ids)
+
+
+async def run_once(runtime: Runtime, finsight: FinSightClient, limit: int = 200, now=None) -> int:
+    """Claim up to `limit` ready messages and load them. Returns how many messages were finished.
+
+    Does nothing during the FinSight maintenance window. Messages put back on the queue because a
+    tenant paused are not counted.
+    """
     now = now or utcnow()
     if in_finsight_maintenance(now):
         metrics.set_pause(DOMAIN, "finsight_maintenance")
         return 0
-    async with rt.engine.begin() as conn:
-        msgs = await queue.claim(conn, TOPIC_READY, limit)
-    if not msgs:
+    async with runtime.engine.begin() as conn:
+        messages = await queue.claim(conn, TOPIC_READY, limit)
+    if not messages:
         return 0
 
-    # Duplicate delivery of the same document version (DQ-029): send once, acknowledge the copies
-    seen: dict[tuple, int] = {}
+    # The same document version can be delivered twice (DQ-029): send it once, acknowledge the copies.
+    first_seen: dict[tuple, int] = {}
     unique: list[dict] = []
-    dupes: dict[int, dict] = {}
-    for m in msgs:
-        key = (m["payload"]["tenantId"], m["payload"]["documentId"], m["payload"].get("changeSeq"))
-        if key in seen:
-            dupes[m["id"]] = {"route": "DUPLICATE", "duplicateOf": seen[key]}
+    duplicates: dict[int, dict] = {}
+    for message in messages:
+        payload = message["payload"]
+        key = (payload["tenantId"], payload["documentId"], payload.get("changeSeq"))
+        if key in first_seen:
+            duplicates[message["id"]] = {"route": "DUPLICATE", "duplicateOf": first_seen[key]}
         else:
-            seen[key] = m["id"]
-            unique.append(m)
-    if dupes:
-        async with rt.engine.begin() as conn:
-            await queue.ack_each(conn, dupes)
+            first_seen[key] = message["id"]
+            unique.append(message)
+    if duplicates:
+        async with runtime.engine.begin() as conn:
+            await queue.ack_each(conn, duplicates)
 
     by_tenant: dict[str, list[dict]] = defaultdict(list)
-    for m in unique:
-        by_tenant[m["payload"]["tenantId"]].append(m)
+    for message in unique:
+        by_tenant[message["payload"]["tenantId"]].append(message)
     released = 0
-    for tenant, tmsgs in by_tenant.items():
-        cb = rt.breaker(f"cb-finsight-{tenant}")
-        chunks = _chunks(tmsgs, rt.settings.loader_max_records_per_call)
+    for tenant, tenant_messages in by_tenant.items():
+        breaker = runtime.breaker(f"cb-finsight-{tenant}")
+        chunks = _chunks(tenant_messages, runtime.settings.loader_max_records_per_call)
         for i, chunk in enumerate(chunks):
-            if cb.state == "open":
-                rest = [m["id"] for c in chunks[i:] for m in c]
-                async with rt.engine.begin() as conn:
-                    await queue.release(conn, rest)
-                released += len(rest)
+            if breaker.state == "open":
+                remaining = [message["id"] for later in chunks[i:] for message in later]
+                await _release(runtime, remaining)
+                released += len(remaining)
                 break
-            if await _load_chunk(rt, fs, tenant, chunk) == "pause":
-                rest = [m["id"] for c in chunks[i + 1:] for m in c]
-                async with rt.engine.begin() as conn:
-                    await queue.release(conn, rest)
-                released += len(rest) + len(chunk)
+            if await _load_chunk(runtime, finsight, tenant, chunk) == "pause":
+                # _load_chunk already released this chunk; release the chunks after it too.
+                remaining = [message["id"] for later in chunks[i + 1:] for message in later]
+                await _release(runtime, remaining)
+                released += len(remaining) + len(chunk)
                 break
     metrics.set_pause(DOMAIN, None)
-    return len(msgs) - released  # messages finished (loaded, dead-lettered or acknowledged as duplicates)
+    return len(messages) - released  # loaded, dead-lettered or acknowledged as duplicates
 
 
-async def drain(rt: Runtime, fs: FinSightClient, max_rounds: int = 1000) -> int:
+async def drain(runtime: Runtime, finsight: FinSightClient, max_rounds: int = 1000) -> int:
+    """Call run_once until nothing is left (or `max_rounds` is reached). Returns the total finished."""
     total = 0
     for _ in range(max_rounds):
-        n = await run_once(rt, fs)
-        if n == 0:
+        finished = await run_once(runtime, finsight)
+        if finished == 0:
             break
-        total += n
+        total += finished
     return total

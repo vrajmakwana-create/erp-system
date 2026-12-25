@@ -1,12 +1,17 @@
-"""Prometheus metrics with the names used by monitoring/grafana_dashboard_integration_overview.json
-and monitoring/prometheus_alert_rules.yaml (D6 section 3). Each worker process exposes /metrics
-on its own port (see run_all.ps1)."""
+"""Prometheus metrics for all workers.
+
+The metric names and labels must match monitoring/grafana_dashboard_integration_overview.json and
+monitoring/prometheus_alert_rules.yaml. Each worker process exposes /metrics on its own port
+(see run_all.ps1).
+"""
 from __future__ import annotations
 
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
-ALL_DOMAINS = ["gl", "ap", "ar", "costcentre", "profitcentre", "matledger", "po", "so", "fixedasset",
-               "bank", "budget", "inventory"]
+ALL_DOMAINS = [
+    "gl", "ap", "ar", "costcentre", "profitcentre", "matledger", "po", "so", "fixedasset",
+    "bank", "budget", "inventory",
+]
 
 records_processed = Counter(
     "integration_records_processed_total", "Records processed per stage",
@@ -23,11 +28,15 @@ errors_total = Counter(
 dlq_depth = Gauge("integration_dlq_depth", "Messages parked in the DLQ", ["domain"])
 beq_depth = Gauge("integration_beq_depth", "Records in the business exception queue", ["domain"])
 queue_lag = Gauge(
-    # Same name as the kafka-exporter metric so MON-011 works against the Postgres queue
+    # Same name as the kafka-exporter metric, so the Kafka lag alert also works on the Postgres queue
     "kafka_consumergroup_lag", "Unconsumed messages per topic", ["topic", "partition", "consumergroup"]
 )
-recon_status = Gauge("integration_recon_status", "0 RECONCILED, 1 VARIANCE, 2 BREAK", ["domain", "company_code"])
-recon_variance = Gauge("integration_recon_variance_amount_inr", "Absolute INR variance", ["domain", "company_code"])
+recon_status = Gauge(
+    "integration_recon_status", "0 RECONCILED, 1 VARIANCE, 2 BREAK", ["domain", "company_code"]
+)
+recon_variance = Gauge(
+    "integration_recon_variance_amount_inr", "Absolute INR variance", ["domain", "company_code"]
+)
 recon_breaks = Gauge("integration_recon_breaks", "Open breaks of the last batch", ["domain", "company_code"])
 last_load_ts = Gauge(
     "integration_last_successful_load_timestamp_seconds", "Last successful load", ["domain", "company_code"]
@@ -50,25 +59,31 @@ finsight_response_ms = Histogram(
 )
 finsight_rl_remaining = Gauge("finsight_rate_limit_remaining", "X-RateLimit-Remaining", ["tenant"])
 finsight_rl_limit = Gauge("finsight_rate_limit_limit", "X-RateLimit-Limit", ["tenant"])
-finsight_token_expiry = Gauge("finsight_token_expiry_seconds", "Seconds until the access token expires", ["tenant"])
+finsight_token_expiry = Gauge(
+    "finsight_token_expiry_seconds", "Seconds until the access token expires", ["tenant"]
+)
 
 _PAUSE_REASONS = ["none", "batch_window", "sap_maintenance", "finsight_maintenance", "catchup_grace"]
 
 
 def init_state_gauges() -> None:
-    """D6: state gauges are exported for all 12 domains, 0 when not applicable."""
-    for d in ALL_DOMAINS:
-        domain_halted.labels(d).set(0)
-        for r in _PAUSE_REASONS:
-            domain_paused.labels(d, r).set(0)
+    """Export the state gauges for all 12 domains with value 0, so dashboards show every domain
+    even when only GL is implemented. Also sets the GL freshness SLA to 45 minutes."""
+    for domain in ALL_DOMAINS:
+        domain_halted.labels(domain).set(0)
+        for pause_reason in _PAUSE_REASONS:
+            domain_paused.labels(domain, pause_reason).set(0)
     freshness_sla.labels("gl").set(45 * 60)
 
 
 def set_pause(domain: str, reason: str | None) -> None:
-    for r in _PAUSE_REASONS:
-        domain_paused.labels(domain, r).set(1 if r == (reason or "none") and reason else 0)
+    """Set the pause gauge of `reason` to 1 and all other reasons to 0. None clears every reason."""
+    for pause_reason in _PAUSE_REASONS:
+        is_active = bool(reason) and pause_reason == reason
+        domain_paused.labels(domain, pause_reason).set(1 if is_active else 0)
 
 
 def serve(port: int) -> None:
+    """Initialise the state gauges and start the /metrics HTTP server on `port`."""
     init_state_gauges()
     start_http_server(port)

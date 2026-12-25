@@ -1,6 +1,9 @@
-"""Subset of the D4 error code registry used by the simulation: code -> (category, class).
+"""Error codes used by the simulation and how each one is classified.
 
-Source: docs/D4_Error_Handling_Retry_Framework_v1.md section "Error code registry".
+ERROR_REGISTRY maps an error code to (category, class). The category (TRANSIENT, PERMANENT,
+DATA_QUALITY, SYSTEM) tells the services whether to retry, park or quarantine a record, and the
+class is written to logs and metrics. This is a subset of the registry in
+docs/D4_Error_Handling_Retry_Framework_v1.md.
 """
 from __future__ import annotations
 
@@ -58,7 +61,7 @@ ERROR_REGISTRY: dict[str, tuple[str, str]] = {
     "ERR-SYS-003": ("SYSTEM", "CLS-SYS-01"),
 }
 
-# FinSight Appendix B code -> D4 loader error code
+# Error code returned in a FinSight error response -> our loader error code
 FINSIGHT_CODE_TO_ERR: dict[str, str] = {
     "RATE_LIMITED": "ERR-LOAD-001",
     "SERVICE_UNAVAILABLE": "ERR-LOAD-002",
@@ -80,4 +83,5 @@ FINSIGHT_CODE_TO_ERR: dict[str, str] = {
 
 
 def error_class(code: str) -> str:
+    """Return the error class of `code`, or CLS-SYS-01 for unknown codes."""
     return ERROR_REGISTRY.get(code, ("SYSTEM", "CLS-SYS-01"))[1]
