@@ -2,9 +2,8 @@
 
 Examples:
   python -m sim.cli init-db                      create tables in fde_sap, fde_finsight, fde_integration
-  python -m sim.cli generate --docs 100 --bad-ratio 0.1
-  python -m sim.cli generate-sources --count 20     AP, AR, cost centres, ... (SRC-002 to SRC-012)
-  python -m sim.cli run-once --ignore-interval   one full cycle in this process (no service windows needed)
+  python -m sim.cli generate --docs 100 --bad-ratio 0.1     data for all 12 SAP sources (--sources gl,ap to pick)
+  python -m sim.cli run-once --ignore-interval   one full cycle for all 12 sources, in this process
   python -m sim.cli status
   python -m sim.cli fs-fault 429 --count 3       next 3 FinSight batch calls return 429
   python -m sim.cli dlq list / dlq replay
@@ -24,9 +23,9 @@ from sim.common.config import get_settings
 from sim.common.db import create_schema, make_engine, truncate_all
 from sim.common.logs import JsonLogger
 from sim.common.models import batch_runs, delta_tokens, metadata as integration_md
-from sim.common.reference_data import PROVIDER_GL, TOPIC_BEQ, TOPIC_DLQ, TOPIC_RAW, TOPIC_READY
+from sim.common.reference_data import TOPIC_BEQ, TOPIC_DLQ, TOPIC_RAW, TOPIC_READY
 from sim.common.runtime import Runtime
-from sim.mock_finsight.models import metadata as finsight_md
+from sim.mock_finsight.models import UPGRADES as FINSIGHT_UPGRADES, metadata as finsight_md
 from sim.mock_sap.models import metadata as sap_md
 
 
@@ -68,6 +67,12 @@ async def cmd_init_db(args) -> None:
     """Create the tables in the three databases (drop them first with --reset)."""
     for name, url, tables in _databases(get_settings()):
         await create_schema(url, tables, reset=args.reset)
+        if tables is finsight_md:  # widen columns of tables made by an older version
+            db = make_engine(url, 1)
+            async with db.begin() as conn:
+                for statement in FINSIGHT_UPGRADES:
+                    await conn.exec_driver_sql(statement)
+            await db.dispose()
         state = "re-created" if args.reset else "ready"
         table_names = ", ".join(table.name for table in tables.sorted_tables)
         print(f"{name}: {state} ({table_names})")
@@ -98,8 +103,33 @@ async def cmd_reset(args) -> None:
             print(f"{name}: not running (nothing in memory to reset)")
 
 
-async def cmd_generate(args) -> None:
-    """Post generated documents in mock SAP and list the ones with a deliberate defect."""
+ALL_SOURCE_NAMES = ("gl", "ap", "ar", "costcentre", "profitcentre", "matledger", "po", "so", "fixedasset", "bank",
+                    "budget", "inventory")
+
+
+def _selected_sources(text_value: str | None) -> list[str]:
+    """Source names from a --sources value (names or ids such as SRC-007); default all 12, GL first."""
+    from sim.domains.registry import find_domain
+
+    if not text_value:
+        return list(ALL_SOURCE_NAMES)
+    selected = []
+    for item in text_value.split(","):
+        item = item.strip().lower()
+        if item in ("gl", "src-001"):
+            name = "gl"
+        else:
+            domain = find_domain(item)
+            if domain is None:
+                sys.exit(f"unknown source {item!r}; allowed: {', '.join(ALL_SOURCE_NAMES)} (or SRC-001..SRC-012)")
+            name = domain.name
+        if name not in selected:
+            selected.append(name)
+    return [name for name in ALL_SOURCE_NAMES if name in selected]
+
+
+async def _generate_gl(args) -> None:
+    """Post GL documents (SRC-001) and list the ones with a deliberate defect."""
     body = {
         "count": args.docs,
         "bad_ratio": args.bad_ratio,
@@ -116,23 +146,43 @@ async def cmd_generate(args) -> None:
         body["company_codes"] = args.company_codes.split(",")
     result = await _admin(get_settings().sap_base_url, "POST", "/admin/generate", json=body)
     defective = [doc for doc in result["documents"] if doc.get("badKind")]
-    print(f"created {result['created']} documents in mock SAP ({len(defective)} with a deliberate defect)")
+    print(f"SRC-001 gl: created {result['created']} documents ({len(defective)} with a deliberate defect)")
     for doc in defective:
         print(f"  {doc['documentKey']:<22} {doc['badKind']:<20} expected rule {doc['expectedRule']}")
 
 
-async def cmd_generate_sources(args) -> None:
-    """Create records for SRC-002 to SRC-012 in mock SAP and print what each source got."""
-    body: dict = {"count": args.count, "seed": args.seed}
-    if args.sources:
-        body["sources"] = args.sources.split(",")
-    if args.company_codes:
-        body["company_codes"] = args.company_codes.split(",")
+async def _generate_other(names: list[str], count: int, company_codes: str | None, seed: int | None) -> None:
+    """Create `count` business events for each of the given non-GL sources."""
+    body: dict = {"sources": names, "count": count, "seed": seed}
+    if company_codes:
+        body["company_codes"] = company_codes.split(",")
     result = await _admin(get_settings().sap_base_url, "POST", "/admin/sources/generate", json=body)
     print(f"  {'source':<8} {'name':<13} {'table':<14} {'events':>6} {'records':>8} {'new':>6} {'changed':>8}")
     for source_id, info in result["sources"].items():
         print(f"  {source_id:<8} {info['name']:<13} {info['table']:<14} {info['events']:>6} "
               f"{info['records']:>8} {info['created']:>6} {info['changed']:>8}")
+
+
+async def cmd_generate(args) -> None:
+    """Create data in mock SAP for all 12 sources, or the ones in --sources.
+
+    GL gets --docs journal entries (with the GL options for defects, reversals, special periods, FX);
+    every other source gets --docs business events (or --count, if given).
+    """
+    names = _selected_sources(args.sources)
+    if "gl" in names:
+        await _generate_gl(args)
+    others = [name for name in names if name != "gl"]
+    if others:
+        count = args.count if args.count is not None else args.docs
+        await _generate_other(others, count, args.company_codes, args.seed)
+
+
+async def cmd_generate_sources(args) -> None:
+    """Shortcut kept for older scripts: `generate` for the 11 non-GL sources only."""
+    names = [name for name in _selected_sources(args.sources) if name != "gl"] if args.sources else \
+        list(ALL_SOURCE_NAMES[1:])
+    await _generate_other(names, args.count, args.company_codes, args.seed)
 
 
 def _switch_service(runtime: Runtime, service: str) -> None:
@@ -141,8 +191,8 @@ def _switch_service(runtime: Runtime, service: str) -> None:
     runtime.log = JsonLogger(service)
 
 
-async def cmd_run_once(args) -> None:
-    """Run extract, transform, load and reconcile once in this process."""
+async def _run_gl_once(args) -> None:
+    """Extract, transform, load and reconcile the GL once in this process."""
     from sim.extractor.worker import SapClient, run_once as extract
     from sim.loader.client import FinSightClient
     from sim.loader.worker import drain as load_drain
@@ -154,19 +204,57 @@ async def cmd_run_once(args) -> None:
     finsight = FinSightClient(runtime)
     recon_sap, recon_finsight = make_clients(runtime)
     try:
-        print("extract   ", await extract(runtime, sap))
+        print("SRC-001 gl")
+        print("  extract   ", await extract(runtime, sap))
         _switch_service(runtime, "transformation-engine")
-        print("transform ", await transform_drain(runtime), "documents")
+        print("  transform ", await transform_drain(runtime), "documents")
         _switch_service(runtime, "finsight-loader")
-        print("load      ", await load_drain(runtime, finsight), "documents")
+        print("  load      ", await load_drain(runtime, finsight), "documents")
         _switch_service(runtime, "reconciliation-service")
-        print("reconcile ", await reconcile(runtime, recon_sap, recon_finsight), "batch(es)")
+        print("  reconcile ", await reconcile(runtime, recon_sap, recon_finsight), "batch(es)")
     finally:
         await sap.close()
         await finsight.close()
         await recon_sap.aclose()
         await recon_finsight.aclose()
         await runtime.close()
+
+
+async def cmd_run_once(args) -> None:
+    """Run extract, transform, load and reconcile once for all 12 sources (or the ones in --sources)."""
+    names = _selected_sources(args.sources)
+    if "gl" in names:
+        await _run_gl_once(args)
+    others = [name for name in names if name != "gl"]
+    if others:
+        await _run_domains_once(args, others)
+
+
+async def _run_domains_once(args, names: list[str]) -> None:
+    """One extract-transform-load-reconcile cycle for the given non-GL domains."""
+    from sim.domains.pipeline import SERVICE, Clients, cycle
+    from sim.domains.registry import DOMAINS
+
+    runtime = Runtime(SERVICE, settings=_extract_settings(args))
+    clients = Clients(runtime)
+    try:
+        summary = await cycle(runtime, clients, [DOMAINS[name] for name in names])
+    finally:
+        await clients.close()
+        await runtime.close()
+    print(f"  {'domain':<13} {'extract':<10} {'units':>6} {'records':>8} {'loaded':>7} {'reconciled':>10}")
+    for name, result in summary.items():
+        extracted = result["extract"]
+        print(f"  {name:<13} {extracted['status']:<10} {extracted.get('units', 0):>6} "
+              f"{extracted.get('records', 0):>8} {result['loaded']:>7} {result['reconciled']:>10}"
+              + (f"  ({extracted['reason']})" if extracted.get("reason") else ""))
+
+
+async def cmd_run_domains(args) -> None:
+    """Shortcut kept for older scripts: `run-once` for the 11 non-GL domains only."""
+    names = [name for name in _selected_sources(args.domains) if name != "gl"] if args.domains else \
+        list(ALL_SOURCE_NAMES[1:])
+    await _run_domains_once(args, names)
 
 
 async def cmd_extract(args) -> None:
@@ -260,7 +348,7 @@ async def cmd_reconcile(args) -> None:
 async def cmd_status(args) -> None:
     """Print the delta token, queue depth, latest batches and mock statistics."""
     settings = get_settings()
-    token_query = select(delta_tokens).where(delta_tokens.c.provider == PROVIDER_GL)
+    token_query = select(delta_tokens).order_by(delta_tokens.c.provider)
     runs_query = (
         select(
             batch_runs.c.batch_id,
@@ -275,12 +363,16 @@ async def cmd_status(args) -> None:
     )
     db = make_engine(settings.integration_db_url, 1)
     async with db.connect() as conn:
-        token_row = (await conn.execute(token_query)).mappings().first()
+        token_rows = (await conn.execute(token_query)).mappings().all()
         depth = await queue.depth(conn)
         runs = (await conn.execute(runs_query)).mappings().all()
     await db.dispose()
 
-    print("Delta token:", dict(token_row) if token_row else "(no run yet)")
+    print("Delta tokens (provider: committed / pending batch):")
+    for row in token_rows:
+        print(f"  {row['provider']:<28} {row['committed_token'] or '(none)':<16} {row['pending_batch_id'] or '-'}")
+    if not token_rows:
+        print("  (no run yet)")
     print("\nQueue (topic / status / messages):")
     for (topic, status), count in sorted(depth.items()):
         print(f"  {topic:<22} {status:<11} {count}")
@@ -419,29 +511,39 @@ def _build_parser() -> argparse.ArgumentParser:
     command = sub.add_parser("reset", help="truncate all simulation tables")
     command.add_argument("--yes", action="store_true")
 
-    command = sub.add_parser("generate", help="post documents in mock SAP")
-    command.add_argument("--docs", type=int, default=50)
-    command.add_argument("--bad-ratio", type=float, default=0.0)
-    command.add_argument("--bad-count", type=int)
-    command.add_argument("--kinds", help="comma list: future_date,invalid_date,missing_cost_centre,"
+    command = sub.add_parser("generate", help="create data in mock SAP for all 12 sources (or --sources)")
+    command.add_argument("--sources", help="comma list of names or ids (gl,ap,ar,costcentre,profitcentre,"
+                                           "matledger,po,so,fixedasset,bank,budget,inventory); default all")
+    command.add_argument("--docs", type=int, default=50,
+                         help="GL documents, and business events for every other source (default 50)")
+    command.add_argument("--count", type=int, help="business events per non-GL source (default: --docs)")
+    command.add_argument("--bad-ratio", type=float, default=0.0, help="GL only")
+    command.add_argument("--bad-count", type=int, help="GL only")
+    command.add_argument("--kinds", help="GL only, comma list: future_date,invalid_date,missing_cost_centre,"
                                          "unknown_cost_centre,unbalanced,bad_currency,gst_mix,unknown_account")
-    command.add_argument("--special-ratio", type=float, default=0.05)
-    command.add_argument("--reversal-ratio", type=float, default=0.0)
-    command.add_argument("--fx-ratio", type=float, default=0.1)
+    command.add_argument("--special-ratio", type=float, default=0.05, help="GL only")
+    command.add_argument("--reversal-ratio", type=float, default=0.0, help="GL only")
+    command.add_argument("--fx-ratio", type=float, default=0.1, help="GL only")
     command.add_argument("--company-codes")
     command.add_argument("--seed", type=int)
 
-    command = sub.add_parser("generate-sources",
-                             help="create records for SRC-002..SRC-012 in mock SAP (AP, AR, master data, ...)")
+    command = sub.add_parser("generate-sources", help="shortcut: generate for the 11 non-GL sources only")
     command.add_argument("--sources", help="comma list of ids or names (ap,ar,costcentre,profitcentre,matledger,"
                                            "po,so,fixedasset,bank,budget,inventory); default all")
     command.add_argument("--count", type=int, default=10, help="business events per source")
     command.add_argument("--company-codes")
     command.add_argument("--seed", type=int)
 
-    command = sub.add_parser("run-once", help="extract, transform, load and reconcile once, in this process")
+    command = sub.add_parser("run-once", help="extract, transform, load and reconcile all 12 sources once, "
+                                              "in this process")
+    command.add_argument("--sources", help="comma list of names or ids; default all 12")
     command.add_argument("--ignore-interval", action="store_true",
                          help="skip the 30-minute ODP interval check (demo)")
+
+    command = sub.add_parser("run-domains", help="shortcut: run-once for the 11 non-GL domains only")
+    command.add_argument("--domains", help="comma list (ap,ar,costcentre,profitcentre,matledger,po,so,"
+                                           "fixedasset,bank,budget,inventory); default all")
+    command.add_argument("--ignore-interval", action="store_true", help="skip the 30-minute ODP interval check")
 
     command = sub.add_parser("extract", help="run only the extractor once (mock SAP -> sap.raw.gl.v1)")
     command.add_argument("--ignore-interval", action="store_true", help="skip the ODP interval check")
@@ -499,6 +601,7 @@ def main(argv=None) -> None:
         "generate": cmd_generate,
         "generate-sources": cmd_generate_sources,
         "run-once": cmd_run_once,
+        "run-domains": cmd_run_domains,
         "extract": cmd_extract,
         "transform": cmd_transform,
         "load": cmd_load,

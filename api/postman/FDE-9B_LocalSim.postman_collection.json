@@ -3447,7 +3447,7 @@
                 },
                 {
                   "key": "scope",
-                  "value": "finsight.gl.write finsight.batches.read",
+                  "value": "finsight.gl.write finsight.ap.write finsight.ar.write finsight.assets.write finsight.batches.read finsight.inventory.write finsight.masterdata.write finsight.planning.write finsight.procurement.write finsight.sales.write finsight.treasury.write",
                   "type": "text"
                 }
               ]
@@ -4021,6 +4021,1072 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "10fe8c02-b173-50b6-b1a5-745d4781dd0b",
+      "name": "4b. FinSight API (DST-002 to DST-012, port 8002)",
+      "description": "The other 11 destinations. Bearer token from folder 3 (it asks for every write scope). Bodies are for tenant TNT-MER-MC01-SBX, so keep `tenantId` = TNT-MER-MC01-SBX.",
+      "item": [
+        {
+          "id": "9ff95da7-86b4-5617-a147-442d408c1fba",
+          "name": "DST-002 Payables batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/payables:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "payables:batch"
+              ]
+            },
+            "description": "`payable` records, scope `finsight.ap.write`. The example record was built by sim/domains/mapping.py from generated SRC-002 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"ap\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"payable\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"1900000001\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": \"2026\",\n          \"lineItem\": \"001\",\n          \"extractionBatchId\": \"BATCH-AP-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.ap.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-002\",\n          \"sourceObject\": \"BSIK\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"payableId\": \"MC01-2026-1900000001-001\",\n        \"vendorId\": \"300045\",\n        \"vendorName\": \"Jamshedpur Steel Traders\",\n        \"vendorGstin\": \"20AACCJ4567H1ZR\",\n        \"gstinStatus\": \"VALID\",\n        \"vendorPan\": \"AACCJ4567H\",\n        \"vendorStateCode\": \"20\",\n        \"vendorCountry\": \"IN\",\n        \"postingDate\": \"2026-12-20\",\n        \"documentDate\": \"2026-12-15\",\n        \"netDueDate\": \"2027-01-29\",\n        \"paymentTerms\": \"Z045\",\n        \"daysPastDue\": -37,\n        \"ageingBucket\": \"NOT_DUE\",\n        \"asOfDate\": \"2026-12-23\",\n        \"amountLC\": -88274.55,\n        \"debitCreditIndicator\": \"CREDIT\",\n        \"localCurrency\": \"INR\",\n        \"amountTC\": -88274.55,\n        \"transactionCurrency\": \"INR\",\n        \"exchangeRate\": 1.0,\n        \"gst\": {\n          \"taxableValue\": 74808.94,\n          \"cgst\": 0.0,\n          \"sgst\": 0.0,\n          \"igst\": 13465.61,\n          \"utgst\": 0.0,\n          \"cess\": 0.0\n        },\n        \"clearingStatus\": \"OPEN\",\n        \"clearingDate\": null,\n        \"clearingDocumentId\": null,\n        \"paymentBlock\": false,\n        \"paymentBlockReason\": null,\n        \"vendorMsmeCategory\": \"NONE\",\n        \"reconciliationAccount\": \"211000\"\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-AP-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "56df5f84-2c99-5595-a6c4-9989ff10125f",
+          "name": "DST-003 Receivables batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/receivables:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "receivables:batch"
+              ]
+            },
+            "description": "`receivable` records, scope `finsight.ar.write`. The example record was built by sim/domains/mapping.py from generated SRC-003 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"ar\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"receivable\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"1800000001\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": \"2026\",\n          \"lineItem\": \"001\",\n          \"extractionBatchId\": \"BATCH-AR-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.ar.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-003\",\n          \"sourceObject\": \"BSID\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"receivableId\": \"MC01-2026-1800000001-001\",\n        \"customerId\": \"100052\",\n        \"customerName\": \"Pune Tractor Works Ltd\",\n        \"customerGstin\": \"27AABCP3456L1Z5\",\n        \"postingDate\": \"2026-12-20\",\n        \"documentDate\": \"2026-12-15\",\n        \"netDueDate\": \"2027-01-14\",\n        \"paymentTerms\": \"Z030\",\n        \"daysPastDue\": -22,\n        \"ageingBucket\": \"NOT_DUE\",\n        \"asOfDate\": \"2026-12-23\",\n        \"amountLC\": 88274.54,\n        \"debitCreditIndicator\": \"DEBIT\",\n        \"localCurrency\": \"INR\",\n        \"amountTC\": 88274.54,\n        \"transactionCurrency\": \"INR\",\n        \"dunningLevel\": 0,\n        \"lastDunningDate\": null,\n        \"dunningBlock\": false,\n        \"creditLimit\": null,\n        \"creditSegment\": null,\n        \"fx\": {\n          \"isStaleRate\": false\n        },\n        \"creditExposure\": 88274.54,\n        \"creditUtilisationPct\": null,\n        \"clearingStatus\": \"OPEN\",\n        \"clearingDate\": null,\n        \"clearingDocumentId\": null,\n        \"billingDocumentId\": \"9000000001\",\n        \"salesOrderId\": \"MC01-10009495\",\n        \"gst\": {\n          \"taxableValue\": 74808.94,\n          \"cgst\": 6732.8,\n          \"sgst\": 6732.8,\n          \"igst\": 0.0,\n          \"utgst\": 0.0,\n          \"cess\": 0.0\n        }\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-AR-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "3af43c75-a9b9-5ae9-9c28-6d49856e575f",
+          "name": "DST-004 Cost centres batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/cost-centres:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "cost-centres:batch"
+              ]
+            },
+            "description": "`costCentre` records, scope `finsight.masterdata.write`. The example record was built by sim/domains/mapping.py from generated SRC-004 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"costcentre\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"costCentre\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"0000110100\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": null,\n          \"lineItem\": null,\n          \"extractionBatchId\": \"BATCH-CC-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.costcentre.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-004\",\n          \"sourceObject\": \"CSKS\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"costCentreId\": \"110100\",\n        \"controllingArea\": \"MCCA\",\n        \"name\": \"PL01 Machining\",\n        \"description\": \"Pune plant - CNC machining shop\",\n        \"validFrom\": \"2020-01-01\",\n        \"validTo\": \"9999-12-31\",\n        \"profitCentre\": \"101000\",\n        \"category\": \"PRODUCTION\",\n        \"responsiblePerson\": \"Rahul Patil\",\n        \"plant\": \"PL01\",\n        \"hierarchy\": {\n          \"level1\": \"MCCA\",\n          \"level2\": \"MCCA_MC01\",\n          \"level3\": \"MCCA_PL01\",\n          \"level4\": \"PL01_PROD\",\n          \"level5\": \"PL01_PROD\",\n          \"level6\": \"PL01_PROD\",\n          \"level7\": \"PL01_PROD\",\n          \"path\": \"MCCA/MCCA_MC01/MCCA_PL01/PL01_PROD\",\n          \"depth\": 4,\n          \"isOrphan\": false,\n          \"version\": \"561275c5cd11ba37ebae379445be1cbd8dc5edda718596fbcd0d0acd4b50cea4\"\n        },\n        \"isActualPostingBlocked\": false,\n        \"isPlanPostingBlocked\": false\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-CC-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "acda84da-7078-5239-8979-fd336c429644",
+          "name": "DST-005 Profit centres batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/profit-centres:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "profit-centres:batch"
+              ]
+            },
+            "description": "`profitCentre` records, scope `finsight.masterdata.write`. The example record was built by sim/domains/mapping.py from generated SRC-005 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"profitcentre\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"profitCentre\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"0000101000\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": null,\n          \"lineItem\": null,\n          \"extractionBatchId\": \"BATCH-PC-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.profitcentre.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-005\",\n          \"sourceObject\": \"CEPC\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"profitCentreId\": \"101000\",\n        \"name\": \"Pune Gearbox\",\n        \"description\": \"Pune plant - automotive gearbox business\",\n        \"validFrom\": \"2020-04-01\",\n        \"validTo\": \"9999-12-31\",\n        \"segment\": \"MFG_AUTO\",\n        \"hierarchy\": {\n          \"level1\": \"MCCA\",\n          \"level2\": \"MCCA_MC01\",\n          \"level3\": \"MCCA_MC01\",\n          \"level4\": \"MCCA_MC01\",\n          \"level5\": \"MCCA_MC01\",\n          \"level6\": \"MCCA_MC01\",\n          \"level7\": \"MCCA_MC01\",\n          \"path\": \"MCCA/MCCA_MC01\",\n          \"depth\": 2,\n          \"isOrphan\": false,\n          \"version\": \"01f578e6e4c2fb5e953bceac2637961b57120e37bc722d1a6dc2de9353ac377d\"\n        },\n        \"companyCodes\": [\n          \"MC01\"\n        ],\n        \"responsiblePerson\": \"Ananya Iyer\",\n        \"isLocked\": false\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-PC-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "c7666977-013d-569d-ad31-ca356d3c1c1c",
+          "name": "DST-006 Material valuations batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/material-valuations:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "material-valuations:batch"
+              ]
+            },
+            "description": "`materialValuation` records, scope `finsight.inventory.write`. The example record was built by sim/domains/mapping.py from generated SRC-006 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"matledger\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"materialValuation\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"000100004001\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": \"2026\",\n          \"lineItem\": \"009\",\n          \"extractionBatchId\": \"BATCH-ML-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.matledger.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-006\",\n          \"sourceObject\": \"CKMLCR\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"valuationId\": \"PL01-RM-STEEL-HR-2MM-_-2026009\",\n        \"materialId\": \"RM-STEEL-HR-2MM\",\n        \"plant\": \"PL01\",\n        \"priceControl\": \"STANDARD\",\n        \"standardPricePerUnit\": 64.5,\n        \"movingAveragePricePerUnit\": 64.5,\n        \"periodicUnitPrice\": 63.56,\n        \"priceDifferenceLC\": -24648.68,\n        \"exchangeRateDifferenceLC\": 0.0,\n        \"priceDifferenceToInventoryLC\": -24648.68,\n        \"priceDifferenceToConsumptionLC\": 0.0,\n        \"totalStockQty\": 26222.0,\n        \"totalStockValueLC\": 1691319.0,\n        \"baseUnit\": \"KG\",\n        \"fiscalYear\": \"FY2026-27\",\n        \"fiscalPeriod\": 9,\n        \"calendarYear\": 2026,\n        \"calendarMonth\": 12\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-ML-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "0c4b3d07-5e43-5dbb-b3d4-ea2943b8906f",
+          "name": "DST-007 Purchase orders batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/purchase-orders:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "purchase-orders:batch"
+              ]
+            },
+            "description": "`purchaseOrder` records, scope `finsight.procurement.write`. The example record was built by sim/domains/mapping.py from generated SRC-007 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"po\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"purchaseOrder\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"4500000001\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": null,\n          \"lineItem\": \"00010\",\n          \"extractionBatchId\": \"BATCH-PO-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.po.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-007\",\n          \"sourceObject\": \"EKPO\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"purchaseOrderId\": \"MC01-4500000001\",\n        \"purchaseOrderItemId\": \"MC01-4500000001-00010\",\n        \"vendorId\": \"300091\",\n        \"orderType\": \"STANDARD\",\n        \"purchasingOrg\": \"MP01\",\n        \"purchasingGroup\": \"P03\",\n        \"orderDate\": \"2026-12-23\",\n        \"materialId\": \"CP-BEARING-6205\",\n        \"itemText\": \"Ball bearing 6205-2RS\",\n        \"plant\": \"PL01\",\n        \"accountAssignment\": null,\n        \"orderedQty\": 292.0,\n        \"unit\": \"EA\",\n        \"netPricePerUnit\": 184.26,\n        \"netValueTC\": 53803.92,\n        \"transactionCurrency\": \"INR\",\n        \"netValueLC\": 53803.92,\n        \"fx\": {\n          \"rate\": 1.0,\n          \"rateDate\": \"2026-12-23\",\n          \"isStaleRate\": false\n        },\n        \"pricingConditions\": [\n          {\n            \"conditionType\": \"PB00\",\n            \"rate\": 184.26,\n            \"valueTC\": 53803.92,\n            \"currency\": \"INR\"\n          },\n          {\n            \"conditionType\": \"JIIG\",\n            \"rate\": 0.0,\n            \"valueTC\": 9684.71,\n            \"currency\": \"INR\"\n          }\n        ],\n        \"deliveryDate\": \"2026-12-31\",\n        \"openQty\": 292.0,\n        \"grQty\": 0.0,\n        \"grValueLC\": 0.0,\n        \"irQty\": 0.0,\n        \"irValueLC\": 0.0,\n        \"grIrBalanceLC\": 0.0,\n        \"grIrStatus\": \"BALANCED\",\n        \"itemStatus\": \"OPEN\"\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-PO-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "a933ebd9-0c69-52b9-876d-07e3a0b338d4",
+          "name": "DST-008 Sales orders batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/sales-orders:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "sales-orders:batch"
+              ]
+            },
+            "description": "`salesOrder` records, scope `finsight.sales.write`. The example record was built by sim/domains/mapping.py from generated SRC-008 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"so\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"salesOrder\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"0010000001\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": null,\n          \"lineItem\": \"000010\",\n          \"extractionBatchId\": \"BATCH-SO-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.so.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-008\",\n          \"sourceObject\": \"VBAP\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"salesOrderId\": \"MC01-10000001\",\n        \"salesOrderItemId\": \"MC01-10000001-000010\",\n        \"customerId\": \"100081\",\n        \"orderType\": \"STANDARD\",\n        \"salesArea\": \"MS01/10/00\",\n        \"materialId\": \"FG-SHAFT-S40\",\n        \"itemText\": \"Drive shaft S40\",\n        \"orderedQty\": 12.0,\n        \"unit\": \"EA\",\n        \"plant\": \"PL01\",\n        \"netValueTC\": 30340.8,\n        \"transactionCurrency\": \"INR\",\n        \"netValueLC\": 30340.8,\n        \"fx\": {\n          \"rate\": 1.0,\n          \"rateDate\": \"2026-12-23\",\n          \"isStaleRate\": false\n        },\n        \"confirmedDeliveryDate\": \"2027-01-05\",\n        \"confirmedQty\": 10.0,\n        \"revenueRecognitionStage\": \"BOOKED\",\n        \"createdAt\": \"2026-12-23T09:04:52+05:30\",\n        \"profitCentre\": null\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-SO-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "29200e69-484a-533a-95d2-ef3204784a73",
+          "name": "DST-009 Fixed assets batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/fixed-assets:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "fixed-assets:batch"
+              ]
+            },
+            "description": "`fixedAsset` records, scope `finsight.assets.write`. The example record was built by sim/domains/mapping.py from generated SRC-009 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"fixedasset\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"fixedAsset\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"000010000123\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": \"2026\",\n          \"lineItem\": \"001\",\n          \"extractionBatchId\": \"BATCH-FA-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.fixedasset.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-009\",\n          \"sourceObject\": \"ANLP\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"assetId\": \"MC01-10000123-0\",\n        \"assetClass\": \"3000\",\n        \"description\": \"CNC vertical machining centre VMC-850\",\n        \"capitalisationDate\": \"2023-07-15\",\n        \"deactivationDate\": null,\n        \"status\": \"ACTIVE\",\n        \"depreciationMethod\": \"STRAIGHT_LINE\",\n        \"depreciationArea\": \"01\",\n        \"depreciationKey\": \"LINA\",\n        \"usefulLifeMonths\": 120,\n        \"acquisitionValueLC\": 8500000.0,\n        \"accumulatedDepreciationLC\": 2408333.33,\n        \"netBookValueLC\": 6091666.67,\n        \"periodDepreciationLC\": 70833.33,\n        \"fiscalYear\": \"FY2026-27\",\n        \"fiscalPeriod\": 1,\n        \"costCentre\": \"110100\",\n        \"profitCentre\": \"101000\",\n        \"plant\": \"PL01\"\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-FA-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "dfeea70f-366e-5bdd-94fd-30ab8ec05645",
+          "name": "DST-010 Bank transactions batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/bank-transactions:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "bank-transactions:batch"
+              ]
+            },
+            "description": "`bankTransaction` records, scope `finsight.treasury.write`. The example record was built by sim/domains/mapping.py from generated SRC-010 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"bank\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"bankTransaction\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"00000001\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": \"2026\",\n          \"lineItem\": \"00001\",\n          \"extractionBatchId\": \"BATCH-BNK-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.bank.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-010\",\n          \"sourceObject\": \"FEBEP\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"bankTransactionId\": \"MC01-1-00001\",\n        \"houseBankId\": \"HDFC1\",\n        \"bankAccountId\": \"HDFC1-CA001\",\n        \"statementNumber\": \"00001\",\n        \"statementDate\": \"2026-12-23\",\n        \"accountCurrency\": \"INR\",\n        \"sourceFormat\": \"MT940\",\n        \"amount\": 1488497.3,\n        \"direction\": \"INFLOW\",\n        \"transactionType\": \"INCOMING_TRANSFER\",\n        \"externalCode\": \"NEFT\",\n        \"valueDate\": \"2026-12-23\",\n        \"bookingDate\": \"2026-12-23\",\n        \"clearingStatus\": \"POSTED_NOT_CLEARED\",\n        \"glDocumentId\": \"MC01-2026-1500000001\",\n        \"counterpartyName\": \"DECCAN AUTO COMPONENTS PVT LTD\",\n        \"reference\": \"HDFCN2026122388220482\",\n        \"chequeNumber\": null,\n        \"narrative\": null,\n        \"statement\": {\n          \"openingBalance\": 25000000.0,\n          \"closingBalance\": 27064980.85\n        }\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-BNK-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "c49142f9-f756-54cd-9495-acc1dbfefacc",
+          "name": "DST-011 Budget vs actual batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/budget-actuals:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "budget-actuals:batch"
+              ]
+            },
+            "description": "`budgetActual` records, scope `finsight.planning.write`. The example record was built by sim/domains/mapping.py from generated SRC-011 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"budget\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"budgetActual\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"KSMCCA0000110100\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": \"2026\",\n          \"lineItem\": \"001\",\n          \"extractionBatchId\": \"BATCH-BUD-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.budget.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-011\",\n          \"sourceObject\": \"COSP\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"budgetActualId\": \"MCCA-110100-610200-2026-001-000\",\n        \"costCentre\": \"110100\",\n        \"costElement\": \"610200\",\n        \"fiscalYear\": \"FY2026-27\",\n        \"fiscalPeriod\": 1,\n        \"isSpecialPeriod\": false,\n        \"adjustmentPeriod\": null,\n        \"calendarYear\": 2026,\n        \"calendarMonth\": 4,\n        \"planAmountLC\": 117840.0,\n        \"actualAmountLC\": 109237.68,\n        \"planVersion\": \"000\",\n        \"varianceLC\": -8602.32,\n        \"variancePct\": -7.3\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-BUD-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "d44c209e-e8a7-5c96-b475-33622d388fdc",
+          "name": "DST-012 Inventory positions batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idemHeader}}"
+              },
+              {
+                "key": "X-Correlation-ID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Batch-ID",
+                "value": "{{newBatchId}}"
+              },
+              {
+                "key": "X-Source-System",
+                "value": "S4H-MER-DEV"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/inventory-positions:batch",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "inventory-positions:batch"
+              ]
+            },
+            "description": "`inventoryPosition` records, scope `finsight.inventory.write`. The example record was built by sim/domains/mapping.py from generated SRC-012 data. Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchId\": \"{{newBatchId}}\",\n  \"sourceSystem\": \"S4H-MER-DEV\",\n  \"domain\": \"inventory\",\n  \"extractedAt\": \"2026-12-23T04:30:00Z\",\n  \"recordCount\": 1,\n  \"records\": [\n    {\n      \"idempotencyKey\": \"{{recKey1}}\",\n      \"changeType\": \"UPSERT\",\n      \"inventoryPosition\": {\n        \"tenantId\": \"TNT-MER-MC01-SBX\",\n        \"companyCode\": \"MC01\",\n        \"lineage\": {\n          \"sapDocumentNumber\": \"RM-STEEL-HR-2MM\",\n          \"companyCode\": \"MC01\",\n          \"fiscalYear\": null,\n          \"lineItem\": null,\n          \"extractionBatchId\": \"BATCH-INV-202612231000-001\",\n          \"kafkaOffset\": \"sap.raw.inventory.v1:0:1\",\n          \"transformVersion\": \"1.0.0\",\n          \"finsightRecordId\": null,\n          \"sourceEndpoint\": \"SRC-012\",\n          \"sourceObject\": \"MARD\",\n          \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n        },\n        \"inventoryPositionId\": \"PL01-RM01-RM-STEEL-HR-2MM-2026-12-23\",\n        \"materialId\": \"RM-STEEL-HR-2MM\",\n        \"plant\": \"PL01\",\n        \"storageLocation\": \"RM01\",\n        \"snapshotDate\": \"2026-12-23\",\n        \"unrestrictedQty\": 26222.0,\n        \"qualityInspectionQty\": 655.55,\n        \"blockedQty\": 262.22,\n        \"returnsQty\": 0.0,\n        \"inTransferQty\": 0.0,\n        \"unitValueLC\": 64.5,\n        \"stockValueLC\": 1750515.16,\n        \"baseUnit\": \"KG\",\n        \"materialType\": \"RAW\"\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// New batchId and record key every send. FinSight accepts a batchId only once per tenant.",
+                  "const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join(\"\");",
+                  "const d = new Date(), p = (n) => String(n).padStart(2, \"0\");",
+                  "const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;",
+                  "pm.variables.set(\"newBatchId\", `BATCH-INV-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, \"0\")}`);",
+                  "pm.variables.set(\"idemHeader\", \"postman-\" + Date.now());",
+                  "pm.variables.set(\"recKey1\", hex());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"202 accepted\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "if (body.batchId) pm.environment.set(\"batchId\", body.batchId);",
+                  "pm.test(\"records accepted\", () => pm.expect(body).to.have.property(\"batchId\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "329d5000-3c19-5e78-b25d-f3bc686e239c",
+          "name": "DST-004 Cost centre single upsert (PUT)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{finsightBaseUrl}}/api/v2/tenants/{{tenantId}}/cost-centres/110100",
+              "host": [
+                "{{finsightBaseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "tenants",
+                "{{tenantId}}",
+                "cost-centres",
+                "110100"
+              ]
+            },
+            "description": "Full replacement of one cost centre. 201 when created, 200 when updated or unchanged; the path id and tenant must equal the body.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"idempotencyKey\": \"e063add60069af26cff4c71e97b3f03400d83cb444f0c9cb0a7f6bb412129eea\",\n  \"changeType\": \"UPSERT\",\n  \"costCentre\": {\n    \"tenantId\": \"TNT-MER-MC01-SBX\",\n    \"companyCode\": \"MC01\",\n    \"lineage\": {\n      \"sapDocumentNumber\": \"0000110100\",\n      \"companyCode\": \"MC01\",\n      \"fiscalYear\": null,\n      \"lineItem\": null,\n      \"extractionBatchId\": \"BATCH-CC-202612231000-001\",\n      \"kafkaOffset\": \"sap.raw.costcentre.v1:0:1\",\n      \"transformVersion\": \"1.0.0\",\n      \"finsightRecordId\": null,\n      \"sourceEndpoint\": \"SRC-004\",\n      \"sourceObject\": \"CSKS\",\n      \"extractedAt\": \"2026-12-23T04:30:00+00:00\"\n    },\n    \"costCentreId\": \"110100\",\n    \"controllingArea\": \"MCCA\",\n    \"name\": \"PL01 Machining\",\n    \"description\": \"Pune plant - CNC machining shop\",\n    \"validFrom\": \"2020-01-01\",\n    \"validTo\": \"9999-12-31\",\n    \"profitCentre\": \"101000\",\n    \"category\": \"PRODUCTION\",\n    \"responsiblePerson\": \"Rahul Patil\",\n    \"plant\": \"PL01\",\n    \"hierarchy\": {\n      \"level1\": \"MCCA\",\n      \"level2\": \"MCCA_MC01\",\n      \"level3\": \"MCCA_PL01\",\n      \"level4\": \"PL01_PROD\",\n      \"level5\": \"PL01_PROD\",\n      \"level6\": \"PL01_PROD\",\n      \"level7\": \"PL01_PROD\",\n      \"path\": \"MCCA/MCCA_MC01/MCCA_PL01/PL01_PROD\",\n      \"depth\": 4,\n      \"isOrphan\": false,\n      \"version\": \"561275c5cd11ba37ebae379445be1cbd8dc5edda718596fbcd0d0acd4b50cea4\"\n    },\n    \"isActualPostingBlocked\": false,\n    \"isPlanPostingBlocked\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 or 200\", () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));"
                 ]
               }
             }

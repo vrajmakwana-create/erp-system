@@ -14,7 +14,8 @@ $services = @(
     @{ Name = "extractor";     Args = "-m sim.extractor" },
     @{ Name = "transformer";   Args = "-m sim.transformer" },
     @{ Name = "loader";        Args = "-m sim.loader" },
-    @{ Name = "reconciler";    Args = "-m sim.reconciler" }
+    @{ Name = "reconciler";    Args = "-m sim.reconciler" },
+    @{ Name = "domains";       Args = "-m sim.domains" }
 )
 
 $pids = @()
@@ -29,6 +30,6 @@ $pids | Set-Content (Join-Path $root ".pids")
 Write-Host ""
 Write-Host "Mock SAP      http://localhost:8001/docs"
 Write-Host "Mock FinSight http://localhost:8002/docs"
-Write-Host "Metrics       http://localhost:9101/metrics ... 9104/metrics"
-Write-Host "Post data:    .\venv\Scripts\python.exe -m sim.cli generate --docs 100 --bad-ratio 0.05"
+Write-Host "Metrics       http://localhost:9101/metrics ... 9105/metrics"
+Write-Host "Post data:    .\venv\Scripts\python.exe -m sim.cli generate --docs 100 --bad-ratio 0.05   (all 12 sources)"
 Write-Host "Check:        .\venv\Scripts\python.exe -m sim.cli status"

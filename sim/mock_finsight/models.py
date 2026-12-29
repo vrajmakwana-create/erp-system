@@ -1,4 +1,7 @@
-"""Tables of the `fde_finsight` database, used by the mock FinSight app."""
+"""Tables of the `fde_finsight` database, used by the mock FinSight app.
+
+Journal entries (DST-001) have their own table; the records of DST-002 to DST-012 share `domain_records`.
+"""
 from __future__ import annotations
 
 from sqlalchemy import (
@@ -58,7 +61,7 @@ record_results = Table(
     Column("finsight_batch_id", String(40), nullable=False),
     Column("record_index", Integer, nullable=False),
     Column("idempotency_key", String(64), nullable=False),
-    Column("business_key", String(40), nullable=False),
+    Column("business_key", String(80), nullable=False),
     Column("outcome", String(12), nullable=False),
     Column("finsight_record_id", String(40)),
     Column("error_code", String(32)),
@@ -96,3 +99,37 @@ journal_entries = Table(
     UniqueConstraint("tenant_id", "line_item_id", name="uq_je_tenant_line"),
     Index("ix_je_tenant_doc", "tenant_id", "document_id"),
 )
+
+# One row = the current version of one record of the other domains (DST-002 to DST-012): a payable,
+# a cost centre, a bank transaction, ... `business_key` is the domain's key, for example a payableId.
+domain_records = Table(
+    "domain_records",
+    metadata,
+    Column("finsight_record_id", String(40), primary_key=True),
+    Column("tenant_id", String(24), nullable=False),
+    Column("domain", String(16), nullable=False),
+    Column("business_key", String(80), nullable=False),
+    Column("idempotency_key", String(64), nullable=False),
+    Column("payload_hash", String(64), nullable=False),
+    Column("extraction_batch_id", String(40), nullable=False),
+    Column("finsight_batch_id", String(40), nullable=False),
+    Column("payload", JSONB, nullable=False),
+    Column("version", Integer, nullable=False, server_default="1"),
+    UniqueConstraint("tenant_id", "domain", "business_key", name="uq_dr_tenant_domain_key"),
+)
+
+# One row = an accepted record idempotency key of those domains and its payload hash.
+domain_record_keys = Table(
+    "domain_record_keys",
+    metadata,
+    Column("tenant_id", String(24), primary_key=True),
+    Column("domain", String(16), primary_key=True),
+    Column("idempotency_key", String(64), primary_key=True),
+    Column("payload_hash", String(64), nullable=False),
+    Column("business_key", String(80), nullable=False),
+)
+
+# Changes create_all cannot make on a database created by an older version of these tables.
+UPGRADES = [
+    "ALTER TABLE record_results ALTER COLUMN business_key TYPE varchar(80)",
+]

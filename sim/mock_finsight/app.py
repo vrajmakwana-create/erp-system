@@ -1,11 +1,12 @@
-"""Mock Zetheta FinSight 4.2: the destination API that the loader sends journal entries to.
+"""Mock Zetheta FinSight 4.2: the destination API that the loaders send data to.
 
 Run:  uvicorn sim.mock_finsight.app:app --port 8002
 
-Implements the journal entry part of api/API_FinSight_Destination.yaml:
+Implements api/API_FinSight_Destination.yaml:
 - POST /oauth2/token (client_credentials and refresh_token grants, scopes);
 - POST /api/v2/tenants/{tenantId}/journal-entries:batch with Idempotency-Key, X-RateLimit-* headers,
   Retry-After on 429, every FinSight error code, all-or-nothing per document and the balance check;
+- the batch endpoints of DST-002 to DST-012 and the cost/profit centre PUTs (domain_api.py);
 - GET  /api/v2/tenants/{tenantId}/batches/{batchId} (batch status) and .../records (per-record results).
 Processing is synchronous: the batch is COMPLETED when the 202 is returned (production is asynchronous).
 The /admin endpoints are simulation controls: fault injection, tenant lock, token expiry, tampering
@@ -16,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import sys
 import time
 import uuid
 from base64 import b64decode, urlsafe_b64decode, urlsafe_b64encode
@@ -36,6 +38,7 @@ from sim.common.config import get_settings
 from sim.common.db import make_engine, truncate_all
 from sim.common.reference_data import COA, ISO_4217
 from sim.contracts import JournalEntryBatchRequest
+from sim.mock_finsight import domain_api
 from sim.mock_finsight.models import (
     batch_requests, finsight_batches, journal_entries, metadata, oauth_tokens, record_keys, record_results,
 )
@@ -88,7 +91,7 @@ def _reset_state(app: FastAPI) -> None:
     app.state.windows = {}  # tenant -> [window_start_epoch_minute, count]
 
 
-app = FastAPI(title="Mock Zetheta FinSight (DST-001)", lifespan=lifespan)
+app = FastAPI(title="Mock Zetheta FinSight (DST-001 to DST-012)", lifespan=lifespan)
 
 # Security schemes for the Swagger "Authorize" button. auto_error=False: the endpoints still check the token
 # themselves in _authorise(), so they return the FinSight error codes (INVALID_TOKEN, TOKEN_EXPIRED, ...).
@@ -885,8 +888,14 @@ async def stats(request: Request):
             "FROM journal_entries GROUP BY tenant_id"
         ))).all()
         batch_count = (await conn.execute(select(func.count()).select_from(finsight_batches))).scalar_one()
+        domain_rows = (await conn.execute(text(
+            "SELECT domain, tenant_id, count(*) AS records FROM domain_records GROUP BY domain, tenant_id"
+        ))).all()
+    domains: dict[str, dict] = {}
+    for row in domain_rows:
+        domains.setdefault(row.domain, {})[row.tenant_id] = row.records
     return {"tenants": {row.tenant_id: {"lines": row.lines, "documents": row.docs} for row in rows},
-            "batches": batch_count, "locked": sorted(request.app.state.locked),
+            "domains": domains, "batches": batch_count, "locked": sorted(request.app.state.locked),
             "fault": request.app.state.faults.mode}
 
 
@@ -895,3 +904,7 @@ async def reset(request: Request):
     await truncate_all(request.app.state.engine, metadata)
     _reset_state(request.app)
     return {"reset": True}
+
+
+# DST-002 to DST-012 (payables, receivables, master data, ...) live in domain_api.py
+domain_api.register(app, sys.modules[__name__])

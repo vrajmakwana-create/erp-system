@@ -140,3 +140,23 @@ def idempotency_key(domain: str, business_key: str, change_seq: str | int) -> st
     """SHA-256 key that is the same every time the same version of a record is sent."""
     raw = f"S4H|{domain}|{business_key}|{change_seq}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+# GSTIN (Indian GST registration number)
+
+_GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+
+
+def gstin_check_char(first_14: str) -> str:
+    """Check character (15th) of a GSTIN, computed from the first 14 characters (mod-36 rule)."""
+    total = 0
+    for position, char in enumerate(first_14):
+        product = _GSTIN_CHARS.index(char) * (2 if position % 2 else 1)
+        total += product // 36 + product % 36
+    return _GSTIN_CHARS[(36 - total % 36) % 36]
+
+
+def is_valid_gstin(value: str) -> bool:
+    """True when `value` has the GSTIN format (DQ-007) and the right check character (DQ-008)."""
+    return bool(GSTIN_PATTERN.fullmatch(value)) and gstin_check_char(value[:14]) == value[14]

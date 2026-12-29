@@ -72,9 +72,10 @@ class Outcome:
 class TokenManager:
     """Client-credentials token cache. The token is renewed once 80% of its lifetime has passed."""
 
-    def __init__(self, runtime: Runtime, http: httpx.AsyncClient) -> None:
+    def __init__(self, runtime: Runtime, http: httpx.AsyncClient, scopes: str = SCOPES) -> None:
         self.runtime = runtime
         self.http = http
+        self.scopes = scopes
         self.access_token: Optional[str] = None
         self.refresh_token: Optional[str] = None
         self.obtained_at = 0.0
@@ -113,7 +114,7 @@ class TokenManager:
             resp = await self._request_token(form)
             if resp is not None and resp.status_code == 200:
                 return self._store(resp.json())
-        form = {"grant_type": "client_credentials", "scope": SCOPES}
+        form = {"grant_type": "client_credentials", "scope": self.scopes}
         credentials = (settings.finsight_client_id, settings.finsight_client_secret)
         resp = await self._request_token(form, auth=credentials)
         if resp is None or resp.status_code >= 500:
@@ -139,16 +140,19 @@ class TokenManager:
 
 
 class FinSightClient:
-    """HTTP client for the FinSight journal-entry API, with token handling and retries."""
+    """HTTP client for the FinSight batch APIs, with token handling and retries.
 
-    def __init__(self, runtime: Runtime, http: httpx.AsyncClient | None = None) -> None:
+    `scopes` are the OAuth scopes requested for the token (default: journal entries only).
+    """
+
+    def __init__(self, runtime: Runtime, http: httpx.AsyncClient | None = None, scopes: str = SCOPES) -> None:
         settings = runtime.settings
         self.runtime = runtime
         self.http = http or httpx.AsyncClient(
             base_url=settings.finsight_base_url,
             timeout=httpx.Timeout(settings.finsight_read_timeout_seconds, connect=5.0),
         )
-        self.tokens = TokenManager(runtime, self.http)
+        self.tokens = TokenManager(runtime, self.http, scopes)
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -200,8 +204,8 @@ class FinSightClient:
         return resp, transport_error
 
     async def post_batch(self, tenant: str, body: bytes, idempotency_key: str, batch_id: str,
-                         correlation_id: str) -> Outcome:
-        """Send one batch to FinSight, retrying as described in the module docstring.
+                         correlation_id: str, resource: str = "journal-entries") -> Outcome:
+        """Send one batch to FinSight (POST /{resource}:batch), retrying as described in the module docstring.
 
         Never raises for FinSight errors: the result is an Outcome with kind "ok", "dlq" or "pause".
         """
@@ -215,7 +219,7 @@ class FinSightClient:
         token_refreshed = False
         attempts = 0
         timeline: list = []
-        path = f"/api/v2/tenants/{tenant}/journal-entries:batch"
+        path = f"/api/v2/tenants/{tenant}/{resource}:batch"
 
         def finish(kind: str, error_code: Optional[str] = None, message: str = "",
                    status: Optional[int] = None, response_body: Any = None) -> Outcome:

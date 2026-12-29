@@ -17,14 +17,14 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Iterable
 
-from sim.common.reference_data import COMPANY_CODES, COST_CENTRES
+from sim.common.reference_data import ASSET_CLASS_LIFE_MONTHS, COMPANY_CODES, COST_CENTRES, FX_RATES_TO_INR
 from sim.mock_sap.generator import fiscal_year_and_period, sap_date
 
 CENT = Decimal("0.01")
 MILLI = Decimal("0.001")
 NEVER = "99991231"
 NOT_SET = "00000000"
-FX_RATES = {"INR": Decimal("1"), "USD": Decimal("83.25"), "EUR": Decimal("90.10")}  # INR per unit
+FX_RATES = {currency: Decimal(rate) for currency, rate in FX_RATES_TO_INR.items()}  # INR per unit
 
 Groups = list[list[dict]]
 
@@ -57,25 +57,25 @@ class Partner:
 
 
 SUPPLIERS = (
-    Partner("0000300012", "Shree Ganesh Engineering Works", "Pune", "IN", "27AABCS1234F1Z5", "ZDOM", "Z030",
+    Partner("0000300012", "Shree Ganesh Engineering Works", "Pune", "IN", "27AABCS1234F1ZR", "ZDOM", "Z030",
             30, "INR", "Spindle repair - VMC-850", Decimal("0.02")),
-    Partner("0000300045", "Jamshedpur Steel Traders", "Jamshedpur", "IN", "20AACCJ4567H1Z9", "ZDOM", "Z045",
+    Partner("0000300045", "Jamshedpur Steel Traders", "Jamshedpur", "IN", "20AACCJ4567H1ZR", "ZDOM", "Z045",
             45, "INR", "HR steel sheet 2mm supply"),
-    Partner("0000300078", "Kaveri Bearings Pvt Ltd", "Hosur", "IN", "33AAGCK7890M1Z3", "ZDOM", "Z030",
+    Partner("0000300078", "Kaveri Bearings Pvt Ltd", "Hosur", "IN", "33AAGCK7890M1ZW", "ZDOM", "Z030",
             30, "INR", "Ball bearings 6205 supply"),
     Partner("0000300091", "Sabarmati Power Services", "Ahmedabad", "IN", "24AAFCS2345P1Z7", "ZDOM", "Z015",
-            15, "INR", "Substation O&M service", Decimal("0.02")),
+            15, "INR", "Substation O&M service", Decimal("0.02")),  # GSTIN check character is wrong on purpose
     Partner("0000300099", "Rhein Werkzeug GmbH", "Stuttgart", "DE", "", "ZIMP", "Z060",
             60, "EUR", "Imported hobbing tools"),
 )
 CUSTOMERS = (
-    Partner("0000100045", "Deccan Auto Components Pvt Ltd", "Bengaluru", "IN", "29AAFCD5678K1Z2", "ZDOM", "Z045",
+    Partner("0000100045", "Deccan Auto Components Pvt Ltd", "Bengaluru", "IN", "29AAFCD5678K1ZZ", "ZDOM", "Z045",
             45, "INR", "Gearbox A200"),
-    Partner("0000100052", "Pune Tractor Works Ltd", "Pune", "IN", "27AABCP3456L1Z8", "ZDOM", "Z030",
+    Partner("0000100052", "Pune Tractor Works Ltd", "Pune", "IN", "27AABCP3456L1Z5", "ZDOM", "Z030",
             30, "INR", "Gearbox B350"),
-    Partner("0000100067", "Narmada Motors Ltd", "Vadodara", "IN", "24AACCN6789Q1Z4", "ZDOM", "Z060",
+    Partner("0000100067", "Narmada Motors Ltd", "Vadodara", "IN", "24AACCN6789Q1ZK", "ZDOM", "Z060",
             60, "INR", "Drive shaft S40"),
-    Partner("0000100081", "Coromandel Engineering Co", "Chennai", "IN", "33AADCC1234R1Z6", "ZDOM", "Z030",
+    Partner("0000100081", "Coromandel Engineering Co", "Chennai", "IN", "33AADCC1234R1ZN", "ZDOM", "Z030",
             30, "INR", "Gearbox A200"),
     Partner("0000100090", "Great Lakes Drivetrain Inc", "Detroit", "US", "", "ZEXP", "Z060",
             60, "USD", "Gearbox B350 export"),
@@ -132,8 +132,6 @@ HOUSE_BANKS = {
 }
 OPENING_BALANCE = Decimal("25000000.00")
 
-# Asset class -> useful life in months (straight-line depreciation)
-ASSET_LIFE_MONTHS = {"2000": 360, "3000": 120, "4000": 60}
 # (company code, main asset number, class, description, capitalisation date, APC, cost centre, plant)
 ASSET_REGISTER = (
     ("MC01", "000010000123", "3000", "CNC vertical machining centre VMC-850", date(2023, 7, 15),
@@ -701,7 +699,7 @@ def _asset(company_code: str, number: str, asset_class: str, text: str, capitali
            cost_centre: str, plant: str) -> dict:
     return {"company_code": company_code, "number": number, "asset_class": asset_class, "text": text,
             "capitalised": capitalised, "apc": apc, "cost_centre": cost_centre, "plant": plant,
-            "life": ASSET_LIFE_MONTHS[asset_class]}
+            "life": ASSET_CLASS_LIFE_MONTHS[asset_class]}
 
 
 def _asset_from_record(record: dict) -> dict:

@@ -60,12 +60,15 @@ An extraction agent in the Pune data centre pulls ODP deltas from SAP OData serv
 
 ## Run the simulation locally (no Docker)
 
-The `sim/` package ([guide](sim/README.md)) is a working version of the GL pipeline (SRC-001 to DST-001) that runs on a laptop with local PostgreSQL. Mock SAP and mock FinSight follow the OpenAPI specs in `api/`; the pipeline in between applies the D3 mappings, D4 retries, D5 rules and reconciliation, and exports D6 metrics.
+The `sim/` package ([guide](sim/README.md)) is a working version of the integration for all 12 domains (SRC-001..SRC-012 to DST-001..DST-012) that runs on a laptop with local PostgreSQL. Mock SAP and mock FinSight follow the OpenAPI specs in `api/`; the pipeline in between applies the D3 mappings, D4 retries, D5 rules and reconciliation, and exports D6 metrics. The GL has four separate workers; the other 11 domains run in one process (`sim/domains`) with the same stages.
 
 ```
 mock SAP (:8001) -> extractor -> sap.raw.gl.v1 -> transformer -> finsight.ready.gl.v1 -> loader -> mock FinSight (:8002)
                                                       |-> beq.gl.v1 (quarantine)          |-> dlq.gl.v1
                      reconciler: SAP control totals vs FinSight control totals -> commits the delta token
+
+the same for ap, ar, costcentre, profitcentre, matledger, po, so, fixedasset, bank, budget, inventory:
+mock SAP -> sap.raw.<domain>.v1 -> finsight.ready.<domain>.v1 -> DST-002..DST-012   (python -m sim.domains)
 ```
 
 | Production design | Local simulation |
@@ -89,14 +92,13 @@ psql -U postgres -c "CREATE DATABASE fde_sap;" -c "CREATE DATABASE fde_finsight;
 ### Run
 
 ```powershell
-.\run_all.ps1                                   # 6 windows: 2 mocks + 4 workers
-.\venv\Scripts\python.exe -m sim.cli generate --docs 200 --bad-ratio 0.05
-.\venv\Scripts\python.exe -m sim.cli generate-sources --count 20   # data for SRC-002..SRC-012 in mock SAP
-.\venv\Scripts\python.exe -m sim.cli status     # delta token, queue depth, batches, mock stats
+.\run_all.ps1                                   # 7 windows: 2 mocks + 4 GL workers + the domain pipeline
+.\venv\Scripts\python.exe -m sim.cli generate --docs 200 --bad-ratio 0.05   # data for all 12 SAP sources
+.\venv\Scripts\python.exe -m sim.cli status     # delta tokens, queue depth, batches, mock stats
 .\stop_all.ps1
 ```
 
-The extractor pulls at most once per `EXTRACT_INTERVAL_MINUTES` (30 in `.env.example`, the client limit). Batch reports in the Appendix D layout are written to `reports/recon/`. Without the worker windows, `python -m sim.cli run-once --ignore-interval` runs one extract-transform-load-reconcile cycle in a single process (the mocks must be running).
+The extractor pulls at most once per `EXTRACT_INTERVAL_MINUTES` (30 in `.env.example`, the client limit). Batch reports in the Appendix D layout are written to `reports/recon/`. Without the worker windows, `python -m sim.cli run-once --ignore-interval` runs one extract-transform-load-reconcile cycle for all 12 sources in a single process (the mocks must be running). Both `generate` and `run-once` take `--sources gl,ap,...` to work on some sources only; GL-only options such as `--bad-count` apply to the GL.
 
 ### Inject failures (D7 scenarios)
 
@@ -124,7 +126,7 @@ Download Prometheus and Grafana for Windows (zip files, no installer needed), th
 
 ### Simulation scope
 
-Mock SAP serves all 12 sources (SRC-001 to SRC-012) with the OData paths, fields and delta behaviour of `api/API_SAP_Source.yaml`, each from its own table in `fde_sap`. The pipeline (extract, transform, load, reconcile) and mock FinSight cover GL only (SRC-001 / DST-001); for the other 11 domains they exist as specifications. FinSight processes batches synchronously (status is final when the 202 returns), so the loader polls SUP-02/SUP-03 instead of waiting for webhooks. The mocks' `/admin/*` endpoints are simulation controls and are not part of either API.
+Mock SAP serves all 12 sources (SRC-001 to SRC-012) and mock FinSight all 12 destinations (DST-001 to DST-012), following the OpenAPI specs in `api/`. Every source flows to its destination: the GL through its four workers, the other 11 domains through `sim/domains` (one process, same stages and retry rules; differences are listed in the [sim guide](sim/README.md#how-the-11-domains-differ-from-the-gl)). FinSight processes batches synchronously (status is final when the 202 returns), so the loader polls SUP-02/SUP-03 instead of waiting for webhooks. The mocks' `/admin/*` endpoints are simulation controls and are not part of either API.
 
 ## Repository structure
 

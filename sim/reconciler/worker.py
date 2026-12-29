@@ -407,7 +407,9 @@ async def run_once(runtime: Runtime, sap: httpx.AsyncClient, finsight: httpx.Asy
         runtime.log.warn("recon.queue.swept", f"{swept} messages stuck in PROCESSING returned to NEW")
     await update_gauges(runtime)
     async with runtime.engine.connect() as conn:
-        waiting = (select(batch_runs).where(batch_runs.c.status.in_(["EXTRACTED", "REPLAYING"]))
+        # Only GL batches; the other domains are reconciled by sim/domains/reconcile.py
+        waiting = (select(batch_runs)
+                   .where(batch_runs.c.status.in_(["EXTRACTED", "REPLAYING"]), batch_runs.c.domain == DOMAIN)
                    .order_by(batch_runs.c.extract_started_at))
         batches = (await conn.execute(waiting)).mappings().all()
     reconciled = 0

@@ -97,3 +97,9 @@ INPUT_TAX_CODES = {"G1", "G2"}  # input tax codes: GST paid can be claimed back 
 ISO_4217 = {"INR", "USD", "EUR", "GBP", "JPY", "KWD", "BHD", "SGD", "AED", "CNY"}
 # Common misspellings of INR and their correction (data-quality rule DQ-006)
 CURRENCY_TYPOS = {"RS": "INR", "RS.": "INR", "INR.": "INR", "RUPEES": "INR"}
+
+# INR per unit of foreign currency (stand-in for the SAP rate table TCURR, rate type M)
+FX_RATES_TO_INR = {"INR": "1", "USD": "83.25", "EUR": "90.10"}
+
+# Asset class -> useful life in months (straight-line depreciation, Companies Act Schedule II)
+ASSET_CLASS_LIFE_MONTHS = {"2000": 360, "3000": 120, "4000": 60}

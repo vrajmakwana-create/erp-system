@@ -18,7 +18,10 @@ sys.path.insert(0, str(ROOT))
 
 from sim.common.config import get_settings  # noqa: E402
 from sim.mock_finsight.app import EXAMPLE_BATCH  # noqa: E402
+from sim.domain_contracts import ALL_DOMAIN_SCOPES  # noqa: E402
 from sim.mock_sap.sources import SOURCES, Source  # noqa: E402
+
+ALL_SCOPES = "finsight.gl.write " + ALL_DOMAIN_SCOPES  # GL plus DST-002..DST-012
 
 OUT_DIR = ROOT / "api" / "postman"
 COLLECTION_FILE = OUT_DIR / "FDE-9B_LocalSim.postman_collection.json"
@@ -180,6 +183,78 @@ def expect(code: int) -> str:
     return EXPECT_STATUS.replace("{code}", str(code))
 
 
+DOMAIN_FRESH_KEYS = """
+// New batchId and record key every send. FinSight accepts a batchId only once per tenant.
+const hex = () => [...Array(64)].map(() => Math.floor(Math.random() * 16).toString(16)).join("");
+const d = new Date(), p = (n) => String(n).padStart(2, "0");
+const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;
+pm.variables.set("newBatchId", `BATCH-{prefix}-${stamp}-${String(Math.floor(Math.random() * 500) + 500).padStart(3, "0")}`);
+pm.variables.set("idemHeader", "postman-" + Date.now());
+pm.variables.set("recKey1", hex());
+"""
+
+
+def domain_examples() -> dict[str, dict]:
+    """One valid FinSight record per domain (tenant TNT-MER-MC01-SBX), built by the real mapping from
+    generated SAP data, so the example bodies always pass the DST-002..DST-012 contracts."""
+    import random
+    from datetime import date, datetime, timezone
+
+    from sim.domains import mapping as domain_mapping
+    from sim.domains.load import wire_record
+    from sim.domains.registry import DOMAINS
+    from sim.domains.transform import to_record
+    from sim.mock_sap import source_generators as generators
+    from sim.mock_sap.sources import SOURCES
+
+    today = date(2026, 12, 23)
+    context = domain_mapping.Context(environment="DEV", as_of=today)
+    examples = {}
+    for source in SOURCES.values():
+        domain = DOMAINS[source.name]
+        gen_context = generators.GenContext(random.Random(7), today, "20261223043000", ["MC01"])
+        records = [record for group in source.generate(gen_context, [], 3) for record in group]
+        unit = [record for record in records if domain.unit_of(record) == domain.unit_of(records[0])]
+        built = domain.build(unit, context)[0]
+        message = {"id": 1, "batch_id": f"BATCH-{domain.prefix}-202612231000-001",
+                   "payload": {"extractedAt": datetime(2026, 12, 23, 4, 30, tzinfo=timezone.utc)
+                               .isoformat().replace("+00:00", "Z")}}
+        examples[source.name] = wire_record(domain, to_record(domain, built, context, message))
+    return examples
+
+
+def domain_folder(batch_headers: dict) -> dict:
+    """Folder 4b: one batch request per destination DST-002..DST-012, plus the cost centre PUT."""
+    from sim.domain_contracts import ENDPOINTS
+    from sim.domains.registry import DOMAINS
+
+    examples = domain_examples()
+    items = []
+    for name, endpoint in ENDPOINTS.items():
+        record = copy.deepcopy(examples[name])
+        record["idempotencyKey"] = "{{recKey1}}"
+        body = {"batchId": "{{newBatchId}}", "sourceSystem": "S4H-MER-DEV", "domain": name,
+                "extractedAt": "2026-12-23T04:30:00Z", "recordCount": 1, "records": [record]}
+        items.append(request(
+            f"{endpoint.dst_id} {endpoint.title} batch", "POST", f"{FS_API}/{endpoint.resource}:batch",
+            headers={**batch_headers, "X-Batch-ID": "{{newBatchId}}"},
+            description=f"`{endpoint.record_field}` records, scope `{endpoint.scope}`. The example record was "
+                        f"built by sim/domains/mapping.py from generated {DOMAINS[name].source_id} data. "
+                        "Each send gets a new batchId and record key, so a resend is UPDATED, not UNCHANGED.",
+            body=body, prerequest=DOMAIN_FRESH_KEYS.replace("{prefix}", DOMAINS[name].prefix),
+            tests=BATCH_ACCEPTED))
+    put_record = copy.deepcopy(examples["costcentre"])
+    cost_centre_id = put_record["costCentre"]["costCentreId"]
+    items.append(request(
+        "DST-004 Cost centre single upsert (PUT)", "PUT", f"{FS_API}/cost-centres/{cost_centre_id}", body=put_record,
+        description="Full replacement of one cost centre. 201 when created, 200 when updated or unchanged; "
+                    "the path id and tenant must equal the body.",
+        tests='pm.test("201 or 200", () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));'))
+    return folder("4b. FinSight API (DST-002 to DST-012, port 8002)",
+                  "The other 11 destinations. Bearer token from folder 3 (it asks for every write scope). "
+                  "Bodies are for tenant TNT-MER-MC01-SBX, so keep `tenantId` = TNT-MER-MC01-SBX.", items)
+
+
 def for_source(script: str, name: str) -> str:
     """A paging/delta script that keeps its tokens in per-source variables, e.g. deltaToken_ap."""
     return script.replace("deltaToken", f"deltaToken_{name}").replace("skipToken", f"skipToken_{name}")
@@ -327,7 +402,7 @@ def build() -> tuple[dict, dict]:
         request("Get access token (client credentials)", "POST", "{{finsightBaseUrl}}/oauth2/token",
                 auth="none",
                 form=[("grant_type", "client_credentials"), ("client_id", "{{clientId}}"),
-                      ("client_secret", "{{clientSecret}}"), ("scope", "finsight.gl.write finsight.batches.read")],
+                      ("client_secret", "{{clientSecret}}"), ("scope", ALL_SCOPES)],
                 tests=SAVE_TOKEN),
         request("Refresh access token", "POST", "{{finsightBaseUrl}}/oauth2/token", auth="none",
                 description="A refresh token works once; the old access token is revoked.",
@@ -439,7 +514,8 @@ def build() -> tuple[dict, dict]:
                 "Generated by tools/build_postman_local.py."),
             "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
         },
-        "item": [sap_admin, sap, sap_sources, oauth, finsight, fs_admin, retry_dlq, metrics, resets],
+        "item": [sap_admin, sap, sap_sources, oauth, finsight, domain_folder(batch_headers), fs_admin, retry_dlq,
+                 metrics, resets],
     }
 
     def var(key: str, value: str, secret: bool = False) -> dict:
