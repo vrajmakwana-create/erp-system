@@ -8,6 +8,7 @@ build/
 
 # simulation
 .env
+api/postman/FDE-9B_LocalSim.postman_environment.json
 venv/
 reports/
 .pids

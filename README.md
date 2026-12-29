@@ -91,6 +91,7 @@ psql -U postgres -c "CREATE DATABASE fde_sap;" -c "CREATE DATABASE fde_finsight;
 ```powershell
 .\run_all.ps1                                   # 6 windows: 2 mocks + 4 workers
 .\venv\Scripts\python.exe -m sim.cli generate --docs 200 --bad-ratio 0.05
+.\venv\Scripts\python.exe -m sim.cli generate-sources --count 20   # data for SRC-002..SRC-012 in mock SAP
 .\venv\Scripts\python.exe -m sim.cli status     # delta token, queue depth, batches, mock stats
 .\stop_all.ps1
 ```
@@ -123,7 +124,7 @@ Download Prometheus and Grafana for Windows (zip files, no installer needed), th
 
 ### Simulation scope
 
-GL only (SRC-001 / DST-001); the other 11 domains exist as specifications. FinSight processes batches synchronously (status is final when the 202 returns), so the loader polls SUP-02/SUP-03 instead of waiting for webhooks. The mocks' `/admin/*` endpoints are simulation controls and are not part of either API.
+Mock SAP serves all 12 sources (SRC-001 to SRC-012) with the OData paths, fields and delta behaviour of `api/API_SAP_Source.yaml`, each from its own table in `fde_sap`. The pipeline (extract, transform, load, reconcile) and mock FinSight cover GL only (SRC-001 / DST-001); for the other 11 domains they exist as specifications. FinSight processes batches synchronously (status is final when the 202 returns), so the loader polls SUP-02/SUP-03 instead of waiting for webhooks. The mocks' `/admin/*` endpoints are simulation controls and are not part of either API.
 
 ## Repository structure
 

@@ -1,12 +1,15 @@
-"""Mock SAP S/4HANA Gateway: serves journal entry lines the way SAP's OData delta service does.
+"""Mock SAP S/4HANA Gateway: serves the 12 SAP sources the way SAP's OData delta services do.
 
-The extraction agent reads from this app. Run:  uvicorn sim.mock_sap.app:app --port 8001
+The extraction agent reads the GL source (SRC-001) from this app. The other sources (SRC-002 to SRC-012,
+listed in sources.py) have the same OData behaviour, each with its own table and delta tokens.
+Run:  uvicorn sim.mock_sap.app:app --port 8001
 
 OData behaviour (contract in api/API_SAP_Source.yaml):
 - the first call without a token is the initial load; later calls pass `!deltatoken='<token>'`;
 - results come in pages of `$top` rows (max 50,000); `__next` carries a `$skiptoken` for the next page
   and the last page carries `__delta` with the token for the next delta call;
-- `$inlinecount=allpages` returns `__count` for the whole request so the client can check it got every row.
+- `$inlinecount=allpages` returns `__count` for the whole request so the client can check it got every row;
+- SRC-011 (budget vs actual) is a full extraction: it always returns the current totals and no `__delta`.
 The /admin endpoints are simulation controls, not part of SAP: generate postings, inject faults, reset.
 """
 from __future__ import annotations
@@ -24,15 +27,17 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import Table, func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from sim.common.config import get_settings
 from sim.common.db import make_engine, truncate_all
 from sim.common.time_windows import today_ist
 from sim.mock_sap import generator as gen
 from sim.mock_sap.models import acdoca_log, metadata
+from sim.mock_sap.source_generators import GenContext
+from sim.mock_sap.sources import BASE, SOURCES, Source, find_source
 
-BASE = "/sap/opu/odata/sap"
 GL_SERVICE = f"{BASE}/ZFI_GL_JOURNALENTRY_ODP_SRV/FactsOfJournalEntryItem"
 RECON_SERVICE = f"{BASE}/ZFI_GL_RECON_SRV/DocumentTotals"
 MAX_TOP = 50000
@@ -75,7 +80,7 @@ async def lifespan(app: FastAPI):
     await app.state.engine.dispose()
 
 
-app = FastAPI(title="Mock SAP S/4HANA (SRC-001)", lifespan=lifespan)
+app = FastAPI(title="Mock SAP S/4HANA (SRC-001 to SRC-012)", lifespan=lifespan)
 
 
 def sap_error(status: int, code: str, message: str) -> JSONResponse:
@@ -131,9 +136,9 @@ async def apply_fault(request: Request) -> Optional[JSONResponse]:
     return None
 
 
-async def _change_seq_range(engine, skiptoken: Optional[str],
+async def _change_seq_range(engine, table: Table, skiptoken: Optional[str],
                             deltatoken: Optional[str]) -> tuple[int, int, int]:
-    """Return (lower, upper, offset): rows with change_seq in (lower, upper], starting at row `offset`.
+    """Return (lower, upper, offset): rows of `table` with change_seq in (lower, upper], starting at row `offset`.
 
     A skiptoken ("lower-upper-offset") continues a paged request. Otherwise a new request starts at the
     delta token (or 0 for the initial load) and ends at the newest change. Raises ValueError on bad tokens.
@@ -143,7 +148,7 @@ async def _change_seq_range(engine, skiptoken: Optional[str],
         return int(lower_text), int(upper_text), int(offset_text)
     lower = decode_token(deltatoken) if deltatoken else 0
     async with engine.connect() as conn:
-        newest_query = select(func.coalesce(func.max(acdoca_log.c.change_seq), 0))
+        newest_query = select(func.coalesce(func.max(table.c.change_seq), 0))
         upper = int((await conn.execute(newest_query)).scalar_one())
     return lower, max(upper, lower), 0
 
@@ -175,7 +180,7 @@ async def gl_items(
     top = min(top, MAX_TOP)
     engine = request.app.state.engine
     try:
-        lower, upper, offset = await _change_seq_range(engine, skiptoken, deltatoken)
+        lower, upper, offset = await _change_seq_range(engine, acdoca_log, skiptoken, deltatoken)
     except ValueError as exc:
         return sap_error(400, "/IWBEP/CM_MGW_RT/004", str(exc))
 
@@ -252,6 +257,86 @@ async def document_totals(
         for document in documents.values()
     ]
     return {"d": {"results": results, "__count": str(len(results))}}
+
+
+# SRC-002 to SRC-012: one read endpoint per source, registered from sources.SOURCES
+
+def _source_item(base_url: str, source: Source, entity_key: str, data: dict) -> dict:
+    """One OData result entry: `__metadata` plus the record fields."""
+    uri = f"{base_url}({entity_key})"
+    return {"__metadata": {"id": uri, "uri": uri, "type": source.entity_type}, **data}
+
+
+def _register_source(source: Source) -> None:
+    """Add the GET endpoint of one source. Delta sources page through change_seq ranges like the GL
+    endpoint; the full source (SRC-011) pages through its current rows in key order."""
+    table = source.table
+    company_filter = re.compile(rf"\b{source.company_field} eq '([A-Z0-9]{{4}})'")
+
+    async def read_items(
+        request: Request,
+        top: int = Query(MAX_TOP, alias="$top", ge=1),
+        skiptoken: Optional[str] = Query(None, alias="$skiptoken"),
+        deltatoken: Optional[str] = Query(None, alias="!deltatoken"),
+        inlinecount: Optional[str] = Query(None, alias="$inlinecount"),
+        odata_filter: Optional[str] = Query(None, alias="$filter"),
+        fmt: Optional[str] = Query(None, alias="$format"),
+    ):
+        fault = await apply_fault(request)
+        if fault is not None:
+            return fault
+        top = min(top, MAX_TOP)
+        engine = request.app.state.engine
+        conditions = []
+        if source.delta:
+            try:
+                lower, upper, offset = await _change_seq_range(engine, table, skiptoken, deltatoken)
+            except ValueError as exc:
+                return sap_error(400, "/IWBEP/CM_MGW_RT/004", f"bad token: {exc}")
+            conditions += [table.c.change_seq > lower, table.c.change_seq <= upper]
+            order = (table.c.change_seq, table.c.id)
+        else:
+            if deltatoken:
+                return sap_error(400, "/IWBEP/CM_MGW_RT/004",
+                                 f"{source.source_id} is a full extraction; delta tokens are not supported")
+            try:
+                offset = int(skiptoken.strip("'")) if skiptoken else 0
+            except ValueError:
+                return sap_error(400, "/IWBEP/CM_MGW_RT/004", f"bad skip token {skiptoken!r}")
+            order = (table.c.entity_key,)
+        company = company_filter.search(odata_filter or "")
+        if company:
+            conditions.append(table.c.bukrs == company.group(1))
+
+        async with engine.connect() as conn:
+            count_query = select(func.count()).select_from(table)
+            page_query = select(table.c.entity_key, table.c.data).order_by(*order).offset(offset).limit(top)
+            if conditions:
+                count_query, page_query = count_query.where(*conditions), page_query.where(*conditions)
+            total = int((await conn.execute(count_query)).scalar_one())
+            rows = (await conn.execute(page_query)).all()
+
+        base_url = str(request.base_url).rstrip("/") + source.path
+        results = [_source_item(base_url, source, entity_key, data) for entity_key, data in rows]
+        if getattr(request.state, "drop_row", False) and results:
+            results.pop()  # simulates a truncated package (ERR-EXT-010)
+        page: dict = {"results": results}
+        if inlinecount == "allpages":
+            page["__count"] = str(total)
+        next_offset = offset + len(rows)
+        if next_offset < total:
+            token = f"{lower}-{upper}-{next_offset}" if source.delta else str(next_offset)
+            page["__next"] = f"{base_url}?$skiptoken='{token}'"
+        elif source.delta:
+            page["__delta"] = f"{base_url}?!deltatoken='{encode_token(upper)}'"
+        return {"d": page}
+
+    app.add_api_route(source.path, read_items, methods=["GET"], dependencies=[Depends(check_auth)],
+                      name=f"{source.name}_items", summary=f"{source.source_id} {source.title}")
+
+
+for _source in SOURCES.values():
+    _register_source(_source)
 
 
 # Simulation controls
@@ -383,6 +468,78 @@ async def generate(req: GenerateRequest, request: Request):
     return {"created": len(created), "bad": bad_total, "documents": created}
 
 
+class SourceGenerateRequest(BaseModel):
+    sources: Optional[list[str]] = Field(None, description="ids (SRC-007) or names (po); default all 11")
+    count: int = Field(10, ge=0, le=10000, description="business events per source")
+    company_codes: Optional[list[str]] = None
+    seed: Optional[int] = None
+
+
+async def _current_image(conn, source: Source) -> list[dict]:
+    """Newest version of every record of a source."""
+    table = source.table
+    if source.delta:
+        query = text(f'SELECT DISTINCT ON (entity_key) data FROM "{table.name}" '
+                     "ORDER BY entity_key, change_seq DESC")
+    else:
+        query = select(table.c.data).order_by(table.c.entity_key)
+    return list((await conn.execute(query)).scalars().all())
+
+
+async def _store(conn, source: Source, records: list[dict]) -> None:
+    """Store one group of records: under one new change_seq for delta sources, as upserts for SRC-011."""
+    table = source.table
+    rows = [{"entity_key": source.entity_key(record), "bukrs": record[source.company_field], "data": record}
+            for record in records]
+    if not source.delta:
+        statement = pg_insert(table).values(rows)
+        await conn.execute(statement.on_conflict_do_update(
+            index_elements=[table.c.entity_key],
+            set_={"bukrs": statement.excluded.bukrs, "data": statement.excluded.data}))
+        return
+    change_seq = int((await conn.execute(text(f"SELECT nextval('{table.name}_change_seq')"))).scalar_one())
+    await conn.execute(table.insert(), [{**row, "change_seq": change_seq} for row in rows])
+
+
+@app.post("/admin/sources/generate")
+async def generate_sources(req: SourceGenerateRequest, request: Request):
+    """Simulate business activity for SRC-002 to SRC-012. Master data and period values that are missing
+    (cost centres, stock, asset depreciation, budget) are loaded first, then `count` events per source."""
+    selected: list[Source] = []
+    for name in req.sources or list(SOURCES):
+        source = find_source(name)
+        if source is None:
+            allowed = [f"{item.source_id}/{item.name}" for item in SOURCES.values()]
+            raise HTTPException(422, f"unknown source {name!r}; allowed {allowed}")
+        selected.append(source)
+    company_codes = req.company_codes or list(gen.COMPANY_CODES)
+    unknown = [code for code in company_codes if code not in gen.COMPANY_CODES]
+    if unknown:
+        raise HTTPException(422, f"unknown company_codes {unknown}; allowed {list(gen.COMPANY_CODES)}")
+    context = GenContext(rng=random.Random(req.seed), today=today_ist(),
+                         timestamp=datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"),
+                         company_codes=company_codes)
+    summary: dict[str, dict] = {}
+    async with request.app.state.gen_lock, request.app.state.engine.begin() as conn:
+        for source in SOURCES.values():  # registry order, so a seed always gives the same data
+            if source not in selected:
+                continue
+            current = await _current_image(conn, source)
+            known = {source.entity_key(record) for record in current}
+            groups = source.generate(context, current, req.count)
+            created = 0
+            for group in groups:
+                await _store(conn, source, group)
+                for record in group:
+                    key = source.entity_key(record)
+                    created += key not in known
+                    known.add(key)
+            records = sum(len(group) for group in groups)
+            summary[source.source_id] = {"name": source.name, "table": source.table.name, "events": len(groups),
+                                         "records": records, "created": created, "changed": records - created}
+    return {"sources": summary}
+
+
 class FaultRequest(BaseModel):
     mode: str = Field(..., pattern="^(timeout|503|500|401|drop)$")
     count: int = Field(1, ge=1)
@@ -410,14 +567,28 @@ async def stats(request: Request):
             "SELECT count(*) AS rows, count(DISTINCT (rbukrs, gjahr, belnr)) AS docs, "
             "coalesce(max(change_seq), 0) AS max_seq FROM acdoca_log"
         ))).one()
+        sources = {}
+        for source in SOURCES.values():
+            table = source.table
+            if source.delta:
+                row = (await conn.execute(select(
+                    func.count(), func.count(func.distinct(table.c.entity_key)),
+                    func.coalesce(func.max(table.c.change_seq), 0)))).one()
+                sources[source.source_id] = {"name": source.name, "table": table.name, "rows": row[0],
+                                             "records": row[1], "currentToken": encode_token(int(row[2]))}
+            else:
+                rows = (await conn.execute(select(func.count()).select_from(table))).scalar_one()
+                sources[source.source_id] = {"name": source.name, "table": table.name, "rows": rows,
+                                             "records": rows, "currentToken": None}
     return {"rows": summary.rows, "documents": summary.docs, "maxChangeSeq": summary.max_seq,
-            "currentToken": encode_token(int(summary.max_seq))}
+            "currentToken": encode_token(int(summary.max_seq)), "sources": sources}
 
 
 @app.post("/admin/reset")
 async def reset(request: Request):
     await truncate_all(request.app.state.engine, metadata)
     async with request.app.state.engine.begin() as conn:
-        await conn.execute(text("ALTER SEQUENCE acdoca_change_seq RESTART WITH 1"))
+        for sequence in metadata._sequences.values():
+            await conn.exec_driver_sql(f'ALTER SEQUENCE "{sequence.name}" RESTART WITH 1')
     request.app.state.faults.__init__()
     return {"reset": True}

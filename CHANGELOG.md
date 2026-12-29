@@ -93,3 +93,10 @@ Add the calendar date to each heading when you commit that day's work.
 - Renamed `sim/common/guardrails.py` to `sim/common/time_windows.py`; `today_ist` moved there so the transformer no longer imports from the mock SAP.
 - Readability pass over `sim/` and `tests/`: plain-English names and comments, long functions split into named steps, duplicated helpers merged. Behaviour unchanged (all 293 tests pass).
 - Added `sim/README.md`, a guide to the code layout.
+
+## Mock SAP: all 12 sources
+- Mock SAP now serves SRC-002 to SRC-012 next to the GL: AP and AR items with clearing, cost and profit centres with hierarchy paths, material ledger, purchase and sales orders, fixed asset depreciation, bank statements, budget vs actual and inventory. Paths, entity types, keys and fields follow `api/API_SAP_Source.yaml`.
+- One new table per source in `fde_sap` (`bsik_bsak_log`, `bsid_bsad_log`, `csks_log`, `cepc_log`, `ckmlcr_log`, `ekpo_log`, `vbap_log`, `anlp_log`, `febep_log`, `cosp_coss`, `mard_log`). The delta sources use the same append-only change log and delta tokens as `acdoca_log`; SRC-011 is a full extraction without delta tokens.
+- Added `POST /admin/sources/generate` and `python -m sim.cli generate-sources`; `/admin/stats` now reports every source. Run `sim.cli init-db` once to create the new tables (existing data is kept).
+- Added `tests/sim/test_sources.py`: generated records are checked against the spec schemas, plus business rules and the OData paging, delta, filter and auth behaviour (45 tests). The pipeline workers and mock FinSight still cover GL only.
+- `api/postman/FDE-9B_LocalSim.postman_collection.json` (built by `tools/build_postman_local.py`): new folder "2b" with initial load, next page and next changes for each of SRC-002 to SRC-012 (full read and the 400 for a delta token on SRC-011), and a "Generate data for SRC-002..012" request in folder 1. Each source keeps its own `deltaToken_<name>` / `skipToken_<name>` environment variables.

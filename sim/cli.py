@@ -3,6 +3,7 @@
 Examples:
   python -m sim.cli init-db                      create tables in fde_sap, fde_finsight, fde_integration
   python -m sim.cli generate --docs 100 --bad-ratio 0.1
+  python -m sim.cli generate-sources --count 20     AP, AR, cost centres, ... (SRC-002 to SRC-012)
   python -m sim.cli run-once --ignore-interval   one full cycle in this process (no service windows needed)
   python -m sim.cli status
   python -m sim.cli fs-fault 429 --count 3       next 3 FinSight batch calls return 429
@@ -34,11 +35,11 @@ def _print(obj) -> None:
 
 
 def _databases(settings) -> list[tuple[str, str, object]]:
-    """(label, URL, table metadata) for the three databases, in creation order."""
+    """(database name, URL, table metadata) for the three databases, in creation order."""
     return [
-        ("fde_sap", settings.sap_db_url, sap_md),
-        ("fde_finsight", settings.finsight_db_url, finsight_md),
-        ("fde_integration", settings.integration_db_url, integration_md),
+        (url.rsplit("/", 1)[-1], url, tables)
+        for url, tables in ((settings.sap_db_url, sap_md), (settings.finsight_db_url, finsight_md),
+                            (settings.integration_db_url, integration_md))
     ]
 
 
@@ -75,10 +76,10 @@ async def cmd_init_db(args) -> None:
 async def cmd_reset(args) -> None:
     """Delete all simulation data and reset the in-memory state of running mocks."""
     if not args.yes:
-        sys.exit("This deletes all simulation data in fde_sap, fde_finsight and fde_integration. "
-                 "Re-run with --yes.")
+        names = ", ".join(name for name, _url, _tables in _databases(get_settings()))
+        sys.exit(f"This deletes all simulation data in {names}. Re-run with --yes.")
     settings = get_settings()
-    for _name, url, tables in _databases(settings):
+    for name, url, tables in _databases(settings):
         db = make_engine(url, 1)
         await truncate_all(db, tables)
         # Restart sequences so change_seq and batch ID suffixes start again at 1.
@@ -86,7 +87,7 @@ async def cmd_reset(args) -> None:
             for sequence in tables._sequences.values():
                 await conn.exec_driver_sql(f'ALTER SEQUENCE "{sequence.name}" RESTART WITH 1')
         await db.dispose()
-    print("all simulation tables truncated, sequences restarted")
+        print(f"{name}: {len(tables.sorted_tables)} tables truncated, sequences restarted")
     # Running mocks also keep state in memory (faults, locked tenants, rate-limit windows, token lifetime).
     for name, base in (("mock SAP", settings.sap_base_url), ("mock FinSight", settings.finsight_base_url)):
         try:
@@ -118,6 +119,20 @@ async def cmd_generate(args) -> None:
     print(f"created {result['created']} documents in mock SAP ({len(defective)} with a deliberate defect)")
     for doc in defective:
         print(f"  {doc['documentKey']:<22} {doc['badKind']:<20} expected rule {doc['expectedRule']}")
+
+
+async def cmd_generate_sources(args) -> None:
+    """Create records for SRC-002 to SRC-012 in mock SAP and print what each source got."""
+    body: dict = {"count": args.count, "seed": args.seed}
+    if args.sources:
+        body["sources"] = args.sources.split(",")
+    if args.company_codes:
+        body["company_codes"] = args.company_codes.split(",")
+    result = await _admin(get_settings().sap_base_url, "POST", "/admin/sources/generate", json=body)
+    print(f"  {'source':<8} {'name':<13} {'table':<14} {'events':>6} {'records':>8} {'new':>6} {'changed':>8}")
+    for source_id, info in result["sources"].items():
+        print(f"  {source_id:<8} {info['name']:<13} {info['table']:<14} {info['events']:>6} "
+              f"{info['records']:>8} {info['created']:>6} {info['changed']:>8}")
 
 
 def _switch_service(runtime: Runtime, service: str) -> None:
@@ -416,6 +431,14 @@ def _build_parser() -> argparse.ArgumentParser:
     command.add_argument("--company-codes")
     command.add_argument("--seed", type=int)
 
+    command = sub.add_parser("generate-sources",
+                             help="create records for SRC-002..SRC-012 in mock SAP (AP, AR, master data, ...)")
+    command.add_argument("--sources", help="comma list of ids or names (ap,ar,costcentre,profitcentre,matledger,"
+                                           "po,so,fixedasset,bank,budget,inventory); default all")
+    command.add_argument("--count", type=int, default=10, help="business events per source")
+    command.add_argument("--company-codes")
+    command.add_argument("--seed", type=int)
+
     command = sub.add_parser("run-once", help="extract, transform, load and reconcile once, in this process")
     command.add_argument("--ignore-interval", action="store_true",
                          help="skip the 30-minute ODP interval check (demo)")
@@ -474,6 +497,7 @@ def main(argv=None) -> None:
         "init-db": cmd_init_db,
         "reset": cmd_reset,
         "generate": cmd_generate,
+        "generate-sources": cmd_generate_sources,
         "run-once": cmd_run_once,
         "extract": cmd_extract,
         "transform": cmd_transform,

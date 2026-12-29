@@ -18,7 +18,7 @@ import json
 import secrets
 import time
 import uuid
-from base64 import b64decode
+from base64 import b64decode, urlsafe_b64decode, urlsafe_b64encode
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -29,7 +29,7 @@ from fastapi.openapi.models import OAuthFlowClientCredentials, OAuthFlows
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2, HTTPBearer
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import and_, delete, func, select, text, update
+from sqlalchemy import and_, delete, func, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from sim.common.config import get_settings
@@ -645,6 +645,105 @@ async def batch_records(tenant_id: str, batch_id: str, request: Request,
             for row in rows]
     next_cursor = str(rows[-1]["record_index"]) if has_more else None
     return {"data": data, "pagination": {"limit": limit, "hasMore": has_more, "nextCursor": next_cursor}}
+
+
+# Latest-data reads (no batch ID needed). Newest first, keyset pagination on (received_at, id).
+
+def _encode_cursor(received_at: datetime, row_id: str) -> str:
+    return urlsafe_b64encode(f"{iso(received_at)}|{row_id}".encode()).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, str]:
+    """Raises ValueError for a cursor that was not produced by _encode_cursor."""
+    raw = urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+    moment, row_id = raw.split("|", 1)
+    return datetime.fromisoformat(moment.replace("Z", "+00:00")), row_id
+
+
+def _as_utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+@app.get(API + "/journal-entries", dependencies=SECURED)
+async def latest_journal_entries(tenant_id: str, request: Request, limit: int = Query(50, ge=1, le=500),
+                                 since: Optional[datetime] = None, postingDate: Optional[str] = None,
+                                 documentId: Optional[str] = None, cursor: Optional[str] = None):
+    """Current version of the tenant's journal entry lines, most recently received first."""
+    denied = await _authorise(request, "finsight.batches.read")
+    if denied:
+        return denied
+    received_at = finsight_batches.c.received_at
+    record_id = journal_entries.c.finsight_record_id
+    query = (select(journal_entries, finsight_batches.c.batch_id, received_at)
+             .join(finsight_batches, finsight_batches.c.finsight_batch_id == journal_entries.c.finsight_batch_id)
+             .where(journal_entries.c.tenant_id == tenant_id))
+    if since:
+        query = query.where(received_at > _as_utc(since))
+    if postingDate:
+        query = query.where(journal_entries.c.posting_date == postingDate)
+    if documentId:
+        query = query.where(journal_entries.c.document_id == documentId)
+    if cursor:
+        try:
+            cursor_at, cursor_id = _decode_cursor(cursor)
+        except (ValueError, UnicodeDecodeError):
+            return fs_error(400, "INVALID_REQUEST", "cursor is not valid", request)
+        query = query.where(tuple_(received_at, record_id) < tuple_(cursor_at, cursor_id))
+    # Read one row more than asked to know whether there is another page
+    query = query.order_by(received_at.desc(), record_id.desc()).limit(limit + 1)
+    async with request.app.state.engine.connect() as conn:
+        rows = (await conn.execute(query)).mappings().all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    data = [{"finsightRecordId": row["finsight_record_id"], "lineItemId": row["line_item_id"],
+             "documentId": row["document_id"], "debitCreditIndicator": row["debit_credit"],
+             "amountLC": str(row["amount_lc"]), "postingDate": row["posting_date"], "version": row["version"],
+             "batchId": row["batch_id"], "finsightBatchId": row["finsight_batch_id"],
+             "extractionBatchId": row["extraction_batch_id"], "receivedAt": iso(row["received_at"]),
+             "journalEntry": row["payload"]}
+            for row in rows]
+    next_cursor = _encode_cursor(rows[-1]["received_at"], rows[-1]["finsight_record_id"]) if has_more else None
+    return {"tenantId": tenant_id, "data": data,
+            "pagination": {"limit": limit, "hasMore": has_more, "nextCursor": next_cursor}}
+
+
+@app.get(API + "/batches", dependencies=SECURED)
+async def latest_batches(tenant_id: str, request: Request, limit: int = Query(20, ge=1, le=200),
+                         status: Optional[str] = None, since: Optional[datetime] = None,
+                         cursor: Optional[str] = None):
+    """The tenant's batches, most recently received first."""
+    denied = await _authorise(request, "finsight.batches.read")
+    if denied:
+        return denied
+    received_at = finsight_batches.c.received_at
+    fs_batch_id = finsight_batches.c.finsight_batch_id
+    query = select(finsight_batches).where(finsight_batches.c.tenant_id == tenant_id)
+    if status:
+        query = query.where(finsight_batches.c.status == status)
+    if since:
+        query = query.where(received_at > _as_utc(since))
+    if cursor:
+        try:
+            cursor_at, cursor_id = _decode_cursor(cursor)
+        except (ValueError, UnicodeDecodeError):
+            return fs_error(400, "INVALID_REQUEST", "cursor is not valid", request)
+        query = query.where(tuple_(received_at, fs_batch_id) < tuple_(cursor_at, cursor_id))
+    query = query.order_by(received_at.desc(), fs_batch_id.desc()).limit(limit + 1)
+    async with request.app.state.engine.connect() as conn:
+        rows = (await conn.execute(query)).mappings().all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    base_url = str(request.base_url).rstrip("/")
+    data = [{"batchId": row["batch_id"], "finsightBatchId": row["finsight_batch_id"],
+             "domain": row["domain"], "status": row["status"], "counts": row["counts"],
+             "receivedAt": iso(row["received_at"]),
+             "completedAt": iso(row["completed_at"]) if row["completed_at"] else None,
+             "statusUrl": f"{base_url}/api/v2/tenants/{tenant_id}/batches/{row['batch_id']}",
+             "recordsUrl": f"{base_url}/api/v2/tenants/{tenant_id}/batches/{row['batch_id']}/records"}
+            for row in rows]
+    next_cursor = _encode_cursor(rows[-1]["received_at"], rows[-1]["finsight_batch_id"]) if has_more else None
+    return {"tenantId": tenant_id, "data": data,
+            "pagination": {"limit": limit, "hasMore": has_more, "nextCursor": next_cursor}}
 
 
 # Simulation controls
