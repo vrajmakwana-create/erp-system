@@ -42,6 +42,7 @@ class Settings(BaseSettings):
 
     # Limits agreed with the client
     extract_interval_minutes: float = 30  # ODP delta at most once per 30 min per provider
+    extract_schedule: bool = True  # wait for each source's slot (tier offsets, Tier 3 daily 05:00 IST)
     sap_max_connections: int = 40  # client allows 50, integration keeps 10 headroom
     sap_package_size: int = 50000  # $top per OData package
     loader_max_records_per_call: int = 1000  # FinSight batch API accepts at most 1000 records

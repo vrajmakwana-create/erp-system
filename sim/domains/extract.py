@@ -1,6 +1,8 @@
 """Extraction for SRC-002..SRC-012: same rules as the GL extraction agent (sim/extractor/worker.py).
 
-One run per domain: check the time windows and the ODP interval, read the committed delta token, download
+One run per domain: check the time windows, the source's schedule slot (Tier 1/2 every 30 min at its own
+minute offset, Tier 3 daily at 05:00 IST in the order PC -> CC -> FA -> budget) and the ODP interval, read
+the committed delta token, download
 every OData page through SapClient (same retries and circuit breaker), check the row count against
 $inlinecount, keep the newest version of each record, group the records into units and publish one message
 per unit to sap.raw.<domain>.v1, register the batch and store the new token as pending. The reconciler
@@ -18,9 +20,10 @@ from sqlalchemy import select, text, update
 from sim.common import metrics, queue
 from sim.common.errors import error_class
 from sim.common.models import batch_runs, delta_tokens
+from sim.common.reference_data import PLANNED_PAUSES
 from sim.common.runtime import Runtime
 from sim.common.time_windows import extraction_block_reason, to_ist, utcnow
-from sim.domains.registry import Domain
+from sim.domains.registry import DOMAINS, Domain
 from sim.extractor.worker import SapClient, SapError
 
 FULL_TOKEN = "FULL"  # stands in for a delta token for the full extraction (SRC-011)
@@ -37,12 +40,26 @@ async def _token_row(conn, provider: str) -> dict:
     return dict(row)
 
 
+async def _waiting_for(conn, before: Domain, slot_start: datetime) -> str | None:
+    """Tier 3 order (PC -> CC -> FA -> budget): "waiting_for_<name>" until `before` ran in this slot and its
+    batch is settled (reconciled or broken), otherwise None."""
+    row = (await conn.execute(select(delta_tokens).where(delta_tokens.c.provider == before.provider))).mappings().first()
+    if row is None or row["last_run_at"] is None or row["last_run_at"] < slot_start or row["pending_batch_id"]:
+        return f"waiting_for_{before.name}"
+    return None
+
+
 async def _claim_run(runtime: Runtime, domain: Domain, now: datetime) -> tuple[dict, dict | None]:
-    """Check the windows and record the run. Returns the token row and, when skipped, the result."""
+    """Check the windows, the source's schedule slot and (Tier 3) whether the source before it has run today.
+    Records the run. Returns the token row and, when skipped, the result."""
+    settings = runtime.settings
+    schedule = domain.schedule if settings.extract_schedule else None
     async with runtime.engine.begin() as conn:
         token_row = await _token_row(conn, domain.provider)
-        reason = extraction_block_reason(now, token_row["last_run_at"], runtime.settings.extract_interval_minutes)
-        metrics.set_pause(domain.name, reason if reason in ("batch_window", "sap_maintenance") else None)
+        reason = extraction_block_reason(now, token_row["last_run_at"], settings.extract_interval_minutes, schedule)
+        metrics.set_pause(domain.name, reason if reason in PLANNED_PAUSES else None)
+        if reason is None and schedule is not None and schedule.after:
+            reason = await _waiting_for(conn, DOMAINS[schedule.after], schedule.slot_start(now))
         if reason:
             return token_row, {"status": "SKIPPED", "reason": reason}
         if token_row["pending_batch_id"]:
@@ -117,6 +134,7 @@ async def run_once(runtime: Runtime, sap: SapClient, domain: Domain, now: dateti
         async with runtime.engine.begin() as conn:
             await conn.execute(update(delta_tokens).where(delta_tokens.c.provider == domain.provider)
                                .values(committed_token=new_token if domain.delta else None))
+        metrics.odp_last_delta_ts.labels(domain.name, domain.provider).set(time.time())
         return {"status": "EMPTY", "token": new_token}
 
     extracted_at = utcnow().isoformat().replace("+00:00", "Z")
@@ -147,5 +165,6 @@ async def run_once(runtime: Runtime, sap: SapClient, domain: Domain, now: dateti
                      f"token {from_token} -> {new_token}",
                      domain=domain.name, correlation_id=correlation_id, batch_id=batch_id, record_count=record_count,
                      duration_ms=int((time.perf_counter() - started) * 1000))
+    metrics.odp_last_delta_ts.labels(domain.name, domain.provider).set(time.time())
     return {"status": "EXTRACTED", "batch_id": batch_id, "units": len(grouped), "records": record_count,
             "pages": pages, "from_token": from_token, "to_token": new_token}

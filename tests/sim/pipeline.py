@@ -110,7 +110,15 @@ class Pipeline:
             return [dict(row) for row in result.mappings()]
 
     async def fs_lines(self) -> list[dict]:
-        query = text("SELECT * FROM journal_entries ORDER BY line_item_id")
+        """Journal entry lines stored in FinSight (domain 'gl' of domain_records), one dict per line."""
+        query = text(
+            """
+            SELECT finsight_record_id, tenant_id, business_key AS line_item_id,
+                   payload->>'documentId' AS document_id, payload->>'debitCreditIndicator' AS debit_credit,
+                   (payload->>'amountLC')::numeric(17, 2) AS amount_lc, payload->>'postingDate' AS posting_date,
+                   idempotency_key, payload_hash, extraction_batch_id, finsight_batch_id, payload, version
+              FROM domain_records WHERE domain = 'gl' ORDER BY business_key
+            """)
         async with self.finsight_db.connect() as conn:
             return [dict(row) for row in (await conn.execute(query)).mappings()]
 

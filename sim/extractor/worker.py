@@ -1,6 +1,7 @@
 """SAP Extraction Agent for the General Ledger (SAP source SRC-001, ODP delta).
 
-One run checks the time windows, reads the committed delta token, downloads every OData page
+One run checks the time windows and the GL's schedule slot (Tier 1, HH:00 and HH:30 IST), reads the
+committed delta token, downloads every OData page
 (at most `sap_max_connections` SAP sessions at once), checks the row count, publishes one message
 per document to sap.raw.gl.v1, registers the batch and stores the new delta token as *pending*.
 
@@ -23,7 +24,7 @@ from sim.common import metrics, queue
 from sim.common.errors import error_class
 from sim.common.time_windows import extraction_block_reason, to_ist, utcnow
 from sim.common.models import batch_runs, delta_tokens
-from sim.common.reference_data import DOMAIN, PROVIDER_GL, TOPIC_RAW
+from sim.common.reference_data import DOMAIN, GL_SCHEDULE, PLANNED_PAUSES, PROVIDER_GL, TOPIC_RAW
 from sim.common.runtime import Runtime
 
 SERVICE = "sap-extraction-agent"
@@ -170,8 +171,9 @@ async def _claim_run(runtime: Runtime, now: datetime) -> tuple[dict, dict | None
     async with runtime.engine.begin() as conn:
         token_row = await _token_row(conn)
         interval = runtime.settings.extract_interval_minutes
-        reason = extraction_block_reason(now, token_row["last_run_at"], interval)
-        metrics.set_pause(DOMAIN, reason if reason in ("batch_window", "sap_maintenance") else None)
+        schedule = GL_SCHEDULE if runtime.settings.extract_schedule else None
+        reason = extraction_block_reason(now, token_row["last_run_at"], interval, schedule)
+        metrics.set_pause(DOMAIN, reason if reason in PLANNED_PAUSES else None)
         if reason:
             return token_row, {"status": "SKIPPED", "reason": reason}
         if token_row["pending_batch_id"]:
@@ -312,6 +314,7 @@ async def run_once(runtime: Runtime, sap: SapClient, now: datetime | None = None
         metrics.last_run_status.labels(DOMAIN, "ALL").set(1)
         runtime.log.info("extract.run.empty", "no changes in delta", correlation_id=correlation_id,
                          record_count=0, duration_ms=_elapsed_ms(started))
+        metrics.odp_last_delta_ts.labels(DOMAIN, PROVIDER_GL).set(time.time())
         return {"status": "EMPTY", "token": new_token}
 
     batch_id = await _publish_batch(runtime, now, documents, len(latest), from_token, new_token,
@@ -328,5 +331,6 @@ async def run_once(runtime: Runtime, sap: SapClient, now: datetime | None = None
     runtime.log.info("extract.batch.published", summary,
                      correlation_id=correlation_id, batch_id=batch_id, record_count=len(latest),
                      duration_ms=_elapsed_ms(started))
+    metrics.odp_last_delta_ts.labels(DOMAIN, PROVIDER_GL).set(time.time())
     return {"status": "EXTRACTED", "batch_id": batch_id, "documents": len(documents), "lines": len(latest),
             "pages": download.pages, "from_token": from_token, "to_token": new_token}

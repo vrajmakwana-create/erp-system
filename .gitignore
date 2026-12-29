@@ -13,3 +13,4 @@ venv/
 reports/
 .pids
 
+.run/

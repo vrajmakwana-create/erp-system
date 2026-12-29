@@ -5,8 +5,14 @@ from __future__ import annotations
 
 from datetime import date
 
+from sim.common.time_windows import Schedule
+
 DOMAIN = "gl"
 PROVIDER_GL = "ZI_JOURNALENTRYITEM_ODP"
+GL_SCHEDULE = Schedule(tier=1, offset_minutes=0)  # HH:00 and HH:30 IST (api/API_SAP_Source.yaml)
+# Freshness SLA per tier in seconds (D5, D6 integration_freshness_sla_seconds): 45 min, 60 min, 1 day
+FRESHNESS_SLA_SECONDS = {1: 2700, 2: 3600, 3: 86400}
+PLANNED_PAUSES = ("batch_window", "catchup_grace", "sap_maintenance")  # reported by integration_domain_paused
 SOURCE_SYSTEM = {"DEV": "S4H-MER-DEV", "QAS": "S4H-MER-QAS", "PRD": "S4H-MER-PRD"}
 TRANSFORM_VERSION = "1.0.0"
 

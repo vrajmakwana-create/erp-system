@@ -36,6 +36,7 @@ os.environ.update({
     "FINSIGHT_BASE_URL": "http://127.0.0.1:18002",
     "TIME_SCALE": "0.001",
     "EXTRACT_INTERVAL_MINUTES": "0",
+    "EXTRACT_SCHEDULE": "false",  # tests run sources at any time; schedule tests switch it on themselves
     "REPORTS_DIR": tempfile.mkdtemp(prefix="sim-recon-"),
     "ENVIRONMENT": "DEV",
 })

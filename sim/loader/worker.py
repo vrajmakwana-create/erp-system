@@ -20,7 +20,7 @@ from sqlalchemy import text
 
 from sim.common import metrics, queue
 from sim.common.errors import FINSIGHT_CODE_TO_ERR, error_class
-from sim.common.time_windows import in_finsight_maintenance, to_ist, utcnow
+from sim.common.time_windows import finsight_drain_share, in_finsight_maintenance, to_ist, utcnow
 from sim.common.models import load_calls
 from sim.common.reference_data import DOMAIN, SOURCE_SYSTEM, TOPIC_DLQ, TOPIC_READY
 from sim.common.runtime import Runtime
@@ -214,6 +214,10 @@ async def run_once(runtime: Runtime, finsight: FinSightClient, limit: int = 200,
     if in_finsight_maintenance(now):
         metrics.set_pause(DOMAIN, "finsight_maintenance")
         return 0
+    # Right after FinSight maintenance, resume at half rate (smaller passes and calls) for 15 minutes
+    share = finsight_drain_share(now)
+    limit = max(1, int(limit * share))
+    max_records = max(1, int(runtime.settings.loader_max_records_per_call * share))
     async with runtime.engine.begin() as conn:
         messages = await queue.claim(conn, TOPIC_READY, limit)
     if not messages:
@@ -241,7 +245,7 @@ async def run_once(runtime: Runtime, finsight: FinSightClient, limit: int = 200,
     released = 0
     for tenant, tenant_messages in by_tenant.items():
         breaker = runtime.breaker(f"cb-finsight-{tenant}")
-        chunks = _chunks(tenant_messages, runtime.settings.loader_max_records_per_call)
+        chunks = _chunks(tenant_messages, max_records)
         for i, chunk in enumerate(chunks):
             if breaker.state == "open":
                 remaining = [message["id"] for later in chunks[i:] for message in later]

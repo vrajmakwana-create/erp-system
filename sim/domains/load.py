@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal
@@ -23,7 +24,7 @@ from sim.common.errors import FINSIGHT_CODE_TO_ERR, error_class
 from sim.common.models import load_calls
 from sim.common.reference_data import SOURCE_SYSTEM
 from sim.common.runtime import Runtime
-from sim.common.time_windows import in_finsight_maintenance, to_ist, utcnow
+from sim.common.time_windows import finsight_drain_share, in_finsight_maintenance, to_ist, utcnow
 from sim.domains.registry import Domain
 from sim.loader.client import FinSightClient
 from sim.loader.worker import _chunks
@@ -116,6 +117,7 @@ async def _load_chunk(runtime: Runtime, finsight: FinSightClient, domain: Domain
             if message["id"] in loaded:
                 company_code = message["payload"]["companyCode"]
                 metrics.records_processed.labels(domain.name, company_code, "load").inc(len(message["payload"]["records"]))
+                metrics.last_load_ts.labels(domain.name, company_code).set(time.time())
         runtime.log.info("load.batch.completed",
                          f"{domain.name} {tenant}: {len(loaded)} units loaded, "
                          f"{sum(len(items) for items in rejected.values())} rejected",
@@ -141,10 +143,17 @@ async def _load_chunk(runtime: Runtime, finsight: FinSightClient, domain: Domain
 
 async def run_once(runtime: Runtime, finsight: FinSightClient, domain: Domain, limit: int = 200,
                    now: datetime | None = None) -> int:
-    """Claim up to `limit` ready messages of `domain` and load them. Returns how many were finished."""
-    if in_finsight_maintenance(now or utcnow()):
+    """Claim up to `limit` ready messages of `domain` and load them. Returns how many were finished.
+
+    Right after FinSight maintenance the pass and the calls are halved for 15 minutes (drain ramp).
+    """
+    now = now or utcnow()
+    if in_finsight_maintenance(now):
         metrics.set_pause(domain.name, "finsight_maintenance")
         return 0
+    share = finsight_drain_share(now)
+    limit = max(1, int(limit * share))
+    max_records = max(1, int(runtime.settings.loader_max_records_per_call * share))
     async with runtime.engine.begin() as conn:
         messages = await queue.claim(conn, domain.topic_ready, limit)
     if not messages:
@@ -155,7 +164,7 @@ async def run_once(runtime: Runtime, finsight: FinSightClient, domain: Domain, l
     released = 0
     for tenant, tenant_messages in by_tenant.items():
         breaker = runtime.breaker(f"cb-finsight-{tenant}")
-        chunks = _chunks(tenant_messages, runtime.settings.loader_max_records_per_call)
+        chunks = _chunks(tenant_messages, max_records)
         for index, chunk in enumerate(chunks):
             if breaker.state == "open":
                 remaining = [message["id"] for later in chunks[index:] for message in later]

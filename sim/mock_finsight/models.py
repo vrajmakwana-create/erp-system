@@ -1,6 +1,6 @@
 """Tables of the `fde_finsight` database, used by the mock FinSight app.
 
-Journal entries (DST-001) have their own table; the records of DST-002 to DST-012 share `domain_records`.
+The records of all 12 destinations (DST-001 journal entries to DST-012 inventory) share `domain_records`.
 """
 from __future__ import annotations
 
@@ -69,39 +69,10 @@ record_results = Table(
     Index("ix_rr_batch", "finsight_batch_id", "record_index"),
 )
 
-# One row = an accepted record idempotency key and its payload hash (a resend with a new payload is rejected).
-record_keys = Table(
-    "record_keys",
-    metadata,
-    Column("tenant_id", String(24), primary_key=True),
-    Column("idempotency_key", String(64), primary_key=True),
-    Column("payload_hash", String(64), nullable=False),
-    Column("line_item_id", String(40), nullable=False),
-)
-
-# One row = the current version of one journal entry line stored in FinSight.
-journal_entries = Table(
-    "journal_entries",
-    metadata,
-    Column("finsight_record_id", String(40), primary_key=True),
-    Column("tenant_id", String(24), nullable=False),
-    Column("line_item_id", String(40), nullable=False),
-    Column("document_id", String(30), nullable=False),
-    Column("idempotency_key", String(64), nullable=False),
-    Column("payload_hash", String(64), nullable=False),
-    Column("debit_credit", String(6), nullable=False),
-    Column("amount_lc", Numeric(17, 2), nullable=False),
-    Column("posting_date", String(10), nullable=False),
-    Column("extraction_batch_id", String(40), nullable=False),
-    Column("finsight_batch_id", String(40), nullable=False),
-    Column("payload", JSONB, nullable=False),
-    Column("version", Integer, nullable=False, server_default="1"),
-    UniqueConstraint("tenant_id", "line_item_id", name="uq_je_tenant_line"),
-    Index("ix_je_tenant_doc", "tenant_id", "document_id"),
-)
-
-# One row = the current version of one record of the other domains (DST-002 to DST-012): a payable,
-# a cost centre, a bank transaction, ... `business_key` is the domain's key, for example a payableId.
+# One row = the current version of one record stored in FinSight, for all 12 destinations.
+# `domain` says which one: gl (journal entry lines, DST-001), ap (payables), ..., inventory (DST-012).
+# `business_key` is the domain's key, for example a lineItemId for gl or a payableId for ap.
+# `payload` is the record as FinSight accepted it (amounts as exact decimal strings).
 domain_records = Table(
     "domain_records",
     metadata,
@@ -117,8 +88,11 @@ domain_records = Table(
     Column("version", Integer, nullable=False, server_default="1"),
     UniqueConstraint("tenant_id", "domain", "business_key", name="uq_dr_tenant_domain_key"),
 )
+# Journal entry lines are read per document (balance check, control totals, delete-document)
+Index("ix_dr_tenant_domain_doc", domain_records.c.tenant_id, domain_records.c.domain,
+      domain_records.c.payload["documentId"].astext)
 
-# One row = an accepted record idempotency key of those domains and its payload hash.
+# One row = an accepted record idempotency key and its payload hash (a resend with a new payload is rejected).
 domain_record_keys = Table(
     "domain_record_keys",
     metadata,
@@ -130,6 +104,28 @@ domain_record_keys = Table(
 )
 
 # Changes create_all cannot make on a database created by an older version of these tables.
+# The last one moves journal entries from the old GL-only tables into domain_records, then drops them.
 UPGRADES = [
     "ALTER TABLE record_results ALTER COLUMN business_key TYPE varchar(80)",
+    """
+    DO $$
+    BEGIN
+      IF to_regclass('journal_entries') IS NOT NULL THEN
+        INSERT INTO domain_records (finsight_record_id, tenant_id, domain, business_key, idempotency_key,
+                                    payload_hash, extraction_batch_id, finsight_batch_id, payload, version)
+        SELECT finsight_record_id, tenant_id, 'gl', line_item_id, idempotency_key, payload_hash,
+               extraction_batch_id, finsight_batch_id,
+               jsonb_set(payload, '{amountLC}', to_jsonb(amount_lc::text)), version
+          FROM journal_entries
+        ON CONFLICT DO NOTHING;
+        DROP TABLE journal_entries;
+      END IF;
+      IF to_regclass('record_keys') IS NOT NULL THEN
+        INSERT INTO domain_record_keys (tenant_id, domain, idempotency_key, payload_hash, business_key)
+        SELECT tenant_id, 'gl', idempotency_key, payload_hash, line_item_id FROM record_keys
+        ON CONFLICT DO NOTHING;
+        DROP TABLE record_keys;
+      END IF;
+    END $$
+    """,
 ]

@@ -40,8 +40,17 @@ from sim.common.reference_data import COA, ISO_4217
 from sim.contracts import JournalEntryBatchRequest
 from sim.mock_finsight import domain_api
 from sim.mock_finsight.models import (
-    batch_requests, finsight_batches, journal_entries, metadata, oauth_tokens, record_keys, record_results,
+    batch_requests, domain_record_keys, domain_records, finsight_batches, metadata, oauth_tokens, record_results,
 )
+
+GL = "gl"  # journal entry lines are stored in domain_records with domain = 'gl'
+GL_DOCUMENT = domain_records.c.payload["documentId"].astext
+GL_POSTING_DATE = domain_records.c.payload["postingDate"].astext
+
+
+def _gl_rows(tenant: str):
+    """Condition for the journal entry lines of a tenant."""
+    return and_(domain_records.c.tenant_id == tenant, domain_records.c.domain == GL)
 
 API = "/api/v2/tenants/{tenant_id}"
 ALL_SCOPES = {
@@ -472,8 +481,8 @@ async def post_journal_entries(
 
 
 async def _find_record_id(conn, tenant: str, line_item_id: str) -> Optional[str]:
-    query = select(journal_entries.c.finsight_record_id).where(and_(
-        journal_entries.c.tenant_id == tenant, journal_entries.c.line_item_id == line_item_id))
+    query = select(domain_records.c.finsight_record_id).where(
+        _gl_rows(tenant), domain_records.c.business_key == line_item_id)
     return (await conn.execute(query)).scalar()
 
 
@@ -492,8 +501,9 @@ async def _plan_document(conn, tenant: str, batch: JournalEntryBatchRequest, ent
     for i in indexes:
         record, entry = batch.records[i], entries[i]
         digest = payload_hash(entry)
-        query = select(record_keys.c.payload_hash).where(and_(
-            record_keys.c.tenant_id == tenant, record_keys.c.idempotency_key == record.idempotencyKey))
+        query = select(domain_record_keys.c.payload_hash).where(and_(
+            domain_record_keys.c.tenant_id == tenant, domain_record_keys.c.domain == GL,
+            domain_record_keys.c.idempotency_key == record.idempotencyKey))
         known_hash = (await conn.execute(query)).scalar()
         if known_hash is not None:
             if known_hash != digest:
@@ -512,26 +522,22 @@ async def _store_line(conn, tenant: str, finsight_batch_id: str, document_id: st
         record_id = await _find_record_id(conn, tenant, entry["lineItemId"])
         return {"outcome": "UNCHANGED", "finsightRecordId": record_id}
     values = dict(
-        tenant_id=tenant, line_item_id=entry["lineItemId"], document_id=document_id,
-        idempotency_key=record.idempotencyKey, payload_hash=digest,
-        debit_credit=entry["debitCreditIndicator"],
-        amount_lc=Decimal(entry["amountLC"]), posting_date=entry["postingDate"],
-        extraction_batch_id=entry["lineage"]["extractionBatchId"], finsight_batch_id=finsight_batch_id,
-        payload=entry,
+        tenant_id=tenant, domain=GL, business_key=entry["lineItemId"], idempotency_key=record.idempotencyKey,
+        payload_hash=digest, extraction_batch_id=entry["lineage"]["extractionBatchId"],
+        finsight_batch_id=finsight_batch_id, payload=entry,
     )
     if outcome == "CREATED":
         record_id = "fsr_" + secrets.token_hex(8)
-        await conn.execute(journal_entries.insert().values(finsight_record_id=record_id, **values))
+        await conn.execute(domain_records.insert().values(finsight_record_id=record_id, **values))
     else:
-        same_line = and_(journal_entries.c.tenant_id == tenant,
-                         journal_entries.c.line_item_id == entry["lineItemId"])
         record_id = (await conn.execute(
-            update(journal_entries)
-            .where(same_line)
-            .values(**values, version=journal_entries.c.version + 1)
-            .returning(journal_entries.c.finsight_record_id))).scalar_one()
-    await conn.execute(record_keys.insert().values(tenant_id=tenant, idempotency_key=record.idempotencyKey,
-                                                   payload_hash=digest, line_item_id=entry["lineItemId"]))
+            update(domain_records)
+            .where(_gl_rows(tenant), domain_records.c.business_key == entry["lineItemId"])
+            .values(**values, version=domain_records.c.version + 1)
+            .returning(domain_records.c.finsight_record_id))).scalar_one()
+    await conn.execute(domain_record_keys.insert().values(
+        tenant_id=tenant, domain=GL, idempotency_key=record.idempotencyKey, payload_hash=digest,
+        business_key=entry["lineItemId"]))
     return {"outcome": outcome, "finsightRecordId": record_id}
 
 
@@ -676,16 +682,16 @@ async def latest_journal_entries(tenant_id: str, request: Request, limit: int = 
     if denied:
         return denied
     received_at = finsight_batches.c.received_at
-    record_id = journal_entries.c.finsight_record_id
-    query = (select(journal_entries, finsight_batches.c.batch_id, received_at)
-             .join(finsight_batches, finsight_batches.c.finsight_batch_id == journal_entries.c.finsight_batch_id)
-             .where(journal_entries.c.tenant_id == tenant_id))
+    record_id = domain_records.c.finsight_record_id
+    query = (select(domain_records, finsight_batches.c.batch_id, received_at)
+             .join(finsight_batches, finsight_batches.c.finsight_batch_id == domain_records.c.finsight_batch_id)
+             .where(_gl_rows(tenant_id)))
     if since:
         query = query.where(received_at > _as_utc(since))
     if postingDate:
-        query = query.where(journal_entries.c.posting_date == postingDate)
+        query = query.where(GL_POSTING_DATE == postingDate)
     if documentId:
-        query = query.where(journal_entries.c.document_id == documentId)
+        query = query.where(GL_DOCUMENT == documentId)
     if cursor:
         try:
             cursor_at, cursor_id = _decode_cursor(cursor)
@@ -698,10 +704,11 @@ async def latest_journal_entries(tenant_id: str, request: Request, limit: int = 
         rows = (await conn.execute(query)).mappings().all()
     has_more = len(rows) > limit
     rows = rows[:limit]
-    data = [{"finsightRecordId": row["finsight_record_id"], "lineItemId": row["line_item_id"],
-             "documentId": row["document_id"], "debitCreditIndicator": row["debit_credit"],
-             "amountLC": str(row["amount_lc"]), "postingDate": row["posting_date"], "version": row["version"],
-             "batchId": row["batch_id"], "finsightBatchId": row["finsight_batch_id"],
+    data = [{"finsightRecordId": row["finsight_record_id"], "lineItemId": row["business_key"],
+             "documentId": row["payload"]["documentId"],
+             "debitCreditIndicator": row["payload"]["debitCreditIndicator"],
+             "amountLC": str(row["payload"]["amountLC"]), "postingDate": row["payload"]["postingDate"],
+             "version": row["version"], "batchId": row["batch_id"], "finsightBatchId": row["finsight_batch_id"],
              "extractionBatchId": row["extraction_batch_id"], "receivedAt": iso(row["received_at"]),
              "journalEntry": row["payload"]}
             for row in rows]
@@ -828,12 +835,14 @@ async def control_totals(req: ControlTotalsRequest, request: Request):
     async with request.app.state.engine.connect() as conn:
         rows = (await conn.execute(text(
             """
-            SELECT document_id, count(*) AS lines,
-                   coalesce(sum(abs(amount_lc)) FILTER (WHERE debit_credit = 'DEBIT'), 0) AS debit,
-                   coalesce(sum(abs(amount_lc)) FILTER (WHERE debit_credit = 'CREDIT'), 0) AS credit
-              FROM journal_entries
-             WHERE tenant_id = :t AND document_id = ANY(:ids)
-             GROUP BY document_id
+            SELECT payload->>'documentId' AS document_id, count(*) AS lines,
+                   coalesce(sum(abs((payload->>'amountLC')::numeric))
+                            FILTER (WHERE payload->>'debitCreditIndicator' = 'DEBIT'), 0) AS debit,
+                   coalesce(sum(abs((payload->>'amountLC')::numeric))
+                            FILTER (WHERE payload->>'debitCreditIndicator' = 'CREDIT'), 0) AS credit
+              FROM domain_records
+             WHERE tenant_id = :t AND domain = 'gl' AND payload->>'documentId' = ANY(:ids)
+             GROUP BY payload->>'documentId'
             """
         ), {"t": req.tenantId, "ids": req.documentIds})).all()
     documents = {row.document_id: {"lineCount": row.lines, "debitLC": f"{row.debit:.2f}",
@@ -850,14 +859,16 @@ class TamperRequest(BaseModel):
 
 @app.post("/admin/tamper")
 async def tamper(req: TamperRequest, request: Request):
-    """Change a stored amount without touching SAP, to prove reconciliation finds it."""
-    same_line = and_(journal_entries.c.tenant_id == req.tenantId,
-                     journal_entries.c.line_item_id == req.lineItemId)
+    """Change a stored journal entry amount without touching SAP, to prove reconciliation finds it."""
     async with request.app.state.engine.begin() as conn:
-        result = await conn.execute(
-            update(journal_entries)
-            .where(same_line)
-            .values(amount_lc=journal_entries.c.amount_lc + req.deltaAmount))
+        result = await conn.execute(text(
+            """
+            UPDATE domain_records
+               SET payload = jsonb_set(payload, '{amountLC}',
+                                       to_jsonb(((payload->>'amountLC')::numeric + :delta)::text))
+             WHERE tenant_id = :t AND domain = 'gl' AND business_key = :line
+            """
+        ), {"t": req.tenantId, "line": req.lineItemId, "delta": req.deltaAmount})
     return {"updated": result.rowcount}
 
 
@@ -869,14 +880,13 @@ class DeleteDocRequest(BaseModel):
 @app.post("/admin/delete-document")
 async def delete_document(req: DeleteDocRequest, request: Request):
     """Delete a document in the target (missing-record break) and its keys, so a re-send recreates it."""
-    same_document = and_(journal_entries.c.tenant_id == req.tenantId,
-                         journal_entries.c.document_id == req.documentId)
+    same_document = and_(_gl_rows(req.tenantId), GL_DOCUMENT == req.documentId)
     async with request.app.state.engine.begin() as conn:
-        line_query = select(journal_entries.c.line_item_id).where(same_document)
-        line_ids = (await conn.execute(line_query)).scalars().all()
-        await conn.execute(delete(record_keys).where(and_(record_keys.c.tenant_id == req.tenantId,
-                                                          record_keys.c.line_item_id.in_(line_ids))))
-        result = await conn.execute(delete(journal_entries).where(same_document))
+        line_ids = (await conn.execute(select(domain_records.c.business_key).where(same_document))).scalars().all()
+        await conn.execute(delete(domain_record_keys).where(and_(
+            domain_record_keys.c.tenant_id == req.tenantId, domain_record_keys.c.domain == GL,
+            domain_record_keys.c.business_key.in_(line_ids))))
+        result = await conn.execute(delete(domain_records).where(same_document))
     return {"deletedLines": result.rowcount}
 
 
@@ -884,8 +894,8 @@ async def delete_document(req: DeleteDocRequest, request: Request):
 async def stats(request: Request):
     async with request.app.state.engine.connect() as conn:
         rows = (await conn.execute(text(
-            "SELECT tenant_id, count(*) AS lines, count(DISTINCT document_id) AS docs "
-            "FROM journal_entries GROUP BY tenant_id"
+            "SELECT tenant_id, count(*) AS lines, count(DISTINCT payload->>'documentId') AS docs "
+            "FROM domain_records WHERE domain = 'gl' GROUP BY tenant_id"
         ))).all()
         batch_count = (await conn.execute(select(func.count()).select_from(finsight_batches))).scalar_one()
         domain_rows = (await conn.execute(text(

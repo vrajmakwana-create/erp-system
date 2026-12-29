@@ -92,13 +92,13 @@ psql -U postgres -c "CREATE DATABASE fde_sap;" -c "CREATE DATABASE fde_finsight;
 ### Run
 
 ```powershell
-.\run_all.ps1                                   # 7 windows: 2 mocks + 4 GL workers + the domain pipeline
+.\run_all.ps1                                   # one Windows Terminal window, 7 tabs: 2 mocks + 4 GL workers + domains
 .\venv\Scripts\python.exe -m sim.cli generate --docs 200 --bad-ratio 0.05   # data for all 12 SAP sources
 .\venv\Scripts\python.exe -m sim.cli status     # delta tokens, queue depth, batches, mock stats
 .\stop_all.ps1
 ```
 
-The extractor pulls at most once per `EXTRACT_INTERVAL_MINUTES` (30 in `.env.example`, the client limit). Batch reports in the Appendix D layout are written to `reports/recon/`. Without the worker windows, `python -m sim.cli run-once --ignore-interval` runs one extract-transform-load-reconcile cycle for all 12 sources in a single process (the mocks must be running). Both `generate` and `run-once` take `--sources gl,ap,...` to work on some sources only; GL-only options such as `--bad-count` apply to the GL.
+The extractor follows the tier schedule of `api/API_SAP_Source.yaml`: Tier 1 and 2 sources run every 30 minutes, each at its own minute offset so they never all call SAP at once (GL HH:00/30, AP :03/33, AR :06/36, bank :09/39, material ledger :12/42, PO :15/45, SO :18/48, inventory :21/51). Tier 3 sources run once a day from 05:00 IST in the order profit centres → cost centres → fixed assets → budget; each step waits until the one before it has reconciled. Catch-up after the SAP batch window starts at 04:45. When several domains are waiting, the domain pipeline handles them in tier order (Tier 1 first), and in the 15 minutes after FinSight maintenance the loaders drain at half rate. `sim.cli status` shows each source's schedule, next run and freshness against its tier SLA (45 min, 60 min, 1 day). On top of that, a source is pulled at most once per `EXTRACT_INTERVAL_MINUTES` (30 in `.env.example`, the client limit); `EXTRACT_SCHEDULE=false` turns the slots off. Batch reports in the Appendix D layout are written to `reports/recon/`. Without the worker windows, `python -m sim.cli run-once --ignore-interval` runs one extract-transform-load-reconcile cycle for all 12 sources in a single process (the mocks must be running); `--ignore-interval` makes it an on-demand run that skips the slots and the interval. Both `generate` and `run-once` take `--sources gl,ap,...` to work on some sources only; GL-only options such as `--bad-count` apply to the GL.
 
 ### Inject failures (D7 scenarios)
 

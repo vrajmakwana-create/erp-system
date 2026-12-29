@@ -39,7 +39,7 @@ message is a row in the `message_queue` table of the `fde_integration` database.
 | `common/queue.py` | The message queue: `publish`, `claim`, `ack`, `release`. |
 | `common/transforms.py` | Pure conversion functions: SAP dates, fiscal periods, keys, rounding. |
 | `common/reference_data.py` | Fixed master data: company codes, tenants, chart of accounts, cost centres. |
-| `common/time_windows.py` | When SAP may be called (batch window, maintenance) and IST date helpers. |
+| `common/time_windows.py` | When SAP may be called: batch window, 04:45 catch-up, maintenance, the FinSight drain ramp, IST date helpers and the tier `Schedule` (slot offsets, Tier 3 daily 05:00). |
 | `common/resilience.py` | Circuit breaker and retry waits. |
 | `common/errors.py` | Error codes and their categories. |
 | `common/logs.py`, `common/metrics.py` | JSON logs and Prometheus metrics. |
@@ -78,7 +78,7 @@ Reading the files in this order is the quickest way to understand the code.
 | Database | Used by | Tables |
 |---|---|---|
 | `fde_sap` | mock SAP | `acdoca_log`, `number_ranges` (GL); one table per other source, see below |
-| `fde_finsight` | mock FinSight | `oauth_tokens`, `batch_requests`, `finsight_batches`, `record_results`, `record_keys`, `journal_entries` (GL), `domain_records`, `domain_record_keys` (DST-002..DST-012) |
+| `fde_finsight` | mock FinSight | `oauth_tokens`, `batch_requests`, `finsight_batches`, `record_results`, `domain_records` and `domain_record_keys` (records of all 12 destinations, `domain` = gl, ap, ..., inventory) |
 | `fde_integration` | the workers and the CLI | `message_queue`, `delta_tokens`, `batch_runs`, `load_calls` (all domains) |
 
 Tests use copies with a `_test` suffix (for example `fde_sap_test`), so running them never

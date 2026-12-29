@@ -41,7 +41,9 @@ recon_breaks = Gauge("integration_recon_breaks", "Open breaks of the last batch"
 last_load_ts = Gauge(
     "integration_last_successful_load_timestamp_seconds", "Last successful load", ["domain", "company_code"]
 )
-freshness_sla = Gauge("integration_freshness_sla_seconds", "Freshness SLA per domain", ["domain"])
+freshness_sla = Gauge("integration_freshness_sla_seconds", "Freshness SLA per domain", ["domain", "tier"])
+odp_last_delta_ts = Gauge("integration_odp_last_successful_delta_timestamp_seconds",
+                          "Last successful ODP delta per provider", ["domain", "provider"])
 last_run_status = Gauge("integration_last_run_status", "1 = last run succeeded", ["domain", "company_code"])
 domain_paused = Gauge("integration_domain_paused", "1 during planned pauses", ["domain", "reason"])
 domain_halted = Gauge("integration_domain_halted", "1 when a domain is halted", ["domain"])
@@ -66,14 +68,25 @@ finsight_token_expiry = Gauge(
 _PAUSE_REASONS = ["none", "batch_window", "sap_maintenance", "finsight_maintenance", "catchup_grace"]
 
 
+def domain_tiers() -> dict[str, int]:
+    """Freshness tier of each of the 12 domains, from the extraction schedules."""
+    from sim.common.reference_data import GL_SCHEDULE
+    from sim.domains.registry import DOMAINS  # imported here: the registry imports modules that use metrics
+
+    return {"gl": GL_SCHEDULE.tier, **{name: domain.schedule.tier for name, domain in DOMAINS.items()}}
+
+
 def init_state_gauges() -> None:
-    """Export the state gauges for all 12 domains with value 0, so dashboards show every domain
-    even when only GL is implemented. Also sets the GL freshness SLA to 45 minutes."""
+    """Export the state gauges for all 12 domains with value 0, so dashboards show every domain from the
+    start, and the freshness SLA of each domain's tier (45 min, 60 min, 1 day)."""
+    from sim.common.reference_data import FRESHNESS_SLA_SECONDS
+
     for domain in ALL_DOMAINS:
         domain_halted.labels(domain).set(0)
         for pause_reason in _PAUSE_REASONS:
             domain_paused.labels(domain, pause_reason).set(0)
-    freshness_sla.labels("gl").set(45 * 60)
+    for domain, tier in domain_tiers().items():
+        freshness_sla.labels(domain, str(tier)).set(FRESHNESS_SLA_SECONDS[tier])
 
 
 def set_pause(domain: str, reason: str | None) -> None:

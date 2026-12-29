@@ -112,3 +112,21 @@ Add the calendar date to each heading when you commit that day's work.
 ## One command for all 12 sources
 - `sim.cli generate` now creates data for all 12 sources: `--docs` GL documents and `--docs` business events per other source (`--count` overrides the second). `--sources gl,ap,SRC-010` picks sources; the GL-only options (`--bad-count`, `--reversal-ratio`, ...) apply to the GL.
 - `sim.cli run-once` now runs the cycle for all 12 sources and takes the same `--sources`. `generate-sources` and `run-domains` remain as shortcuts for the 11 non-GL sources.
+
+## One FinSight table for all 12 destinations
+- Journal entry lines (DST-001) are now stored in `domain_records` with `domain = 'gl'` and `business_key` = lineItemId, like the other 11 destinations. Their idempotency keys moved to `domain_record_keys`. The tables `journal_entries` and `record_keys` are gone; `sim.cli init-db` moves existing rows across and then drops them. The DST-001 API, control totals, tamper and delete-document behave as before.
+
+## Tier-based extraction schedule (section 7.4)
+- Each source has a `Schedule` (`sim/common/time_windows.py`) taken from `api/API_SAP_Source.yaml`: Tier 1 and 2 run every 30 minutes at their own minute offset (GL :00, AP :03, AR :06, bank :09, ML :12, PO :15, SO :18, inventory :21, and 30 minutes later), so they do not all call SAP at once. Tier 3 (profit centres, cost centres, fixed assets, budget) runs once a day from 05:00 IST in that order; each step waits (`waiting_for_<source>`) until the one before it ran that day and its batch is settled. A source runs once per slot (`waiting_for_slot`); the 30-minute ODP interval still applies.
+- `--ignore-interval` is now an on-demand run that skips the slots too. `EXTRACT_SCHEDULE=false` turns the slots off (the tests do this). `sim.cli status` shows the schedule and next run of every source. Profit centres now come before cost centres in the domain order.
+- Added `tests/sim/test_schedule.py` (11 tests): spec offsets, slot maths, the 10:00/10:03/10:06/10:09 example, once per slot, the 05:00 daily run and the Tier 3 order. 367 tests pass.
+
+## Tier priority
+- The domain pipeline processes domains in tier order (Tier 1 AP, AR, bank; then Tier 2; then Tier 3 in dependency order) and drains each one before the next, so after a pause Tier 1 data reaches FinSight first (D4 "Drain"). The GL has its own workers and runs in parallel.
+- Drain ramp: in the 15 minutes after FinSight maintenance (first Sunday 06:00-06:15 IST) both loaders work at half rate: half the messages per pass and half the records per call.
+- Catch-up extraction starts at 04:45 IST (D0 CON-01, D2): 04:30-04:45 is the `catchup_grace` pause, reported by `integration_domain_paused`.
+- Metrics: `integration_freshness_sla_seconds{domain, tier}` for all 12 domains (2700 / 3600 / 86400 s, D6), `integration_odp_last_successful_delta_timestamp_seconds{domain, provider}` from both extractors, and `integration_last_successful_load_timestamp_seconds` now also from the domain loader. `sim.cli status` shows each domain's age against its tier SLA (OK / LATE).
+- 12 more tests in `tests/sim/test_schedule.py`, including Tier 1 loading first at half rate after FinSight maintenance. 379 tests pass.
+
+## One terminal window
+- `run_all.ps1` opens all 7 services as tabs of one Windows Terminal window (`wt.exe`) instead of 7 PowerShell windows. `-Windows` keeps the old behaviour and is used automatically when `wt.exe` is missing; `-DryRun` prints what would start. Each tab writes its process id to `.run\<name>.pid`, which `stop_all.ps1` uses (it still understands the old `.pids` file).

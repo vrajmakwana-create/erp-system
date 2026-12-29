@@ -16,15 +16,17 @@ import json
 import sys
 
 import httpx
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 
 from sim.common import queue
 from sim.common.config import get_settings
 from sim.common.db import create_schema, make_engine, truncate_all
 from sim.common.logs import JsonLogger
 from sim.common.models import batch_runs, delta_tokens, metadata as integration_md
-from sim.common.reference_data import TOPIC_BEQ, TOPIC_DLQ, TOPIC_RAW, TOPIC_READY
+from sim.common.metrics import domain_tiers as metrics_domain_tiers
+from sim.common.reference_data import FRESHNESS_SLA_SECONDS, TOPIC_BEQ, TOPIC_DLQ, TOPIC_RAW, TOPIC_READY
 from sim.common.runtime import Runtime
+from sim.common.time_windows import utcnow
 from sim.mock_finsight.models import UPGRADES as FINSIGHT_UPGRADES, metadata as finsight_md
 from sim.mock_sap.models import metadata as sap_md
 
@@ -43,11 +45,22 @@ def _databases(settings) -> list[tuple[str, str, object]]:
 
 
 def _extract_settings(args):
-    """Settings for an extraction run; --ignore-interval turns off the minimum interval between pulls."""
+    """Settings for an extraction run. --ignore-interval makes it an on-demand run: no minimum interval
+    between pulls and no waiting for the source's schedule slot."""
     settings = get_settings()
     if args.ignore_interval:
-        settings = settings.model_copy(update={"extract_interval_minutes": 0})
+        settings = settings.model_copy(update={"extract_interval_minutes": 0, "extract_schedule": False})
     return settings
+
+
+def _schedules() -> dict[str, tuple[str, object]]:
+    """{ODP provider: (source name, Schedule)} for all 12 sources."""
+    from sim.common.reference_data import GL_SCHEDULE, PROVIDER_GL
+    from sim.domains.registry import DOMAINS
+
+    schedules = {PROVIDER_GL: ("gl", GL_SCHEDULE)}
+    schedules.update({domain.provider: (domain.name, domain.schedule) for domain in DOMAINS.values()})
+    return schedules
 
 
 def _queue_summary(depth: dict) -> dict:
@@ -364,15 +377,40 @@ async def cmd_status(args) -> None:
     db = make_engine(settings.integration_db_url, 1)
     async with db.connect() as conn:
         token_rows = (await conn.execute(token_query)).mappings().all()
+        freshness = dict((await conn.execute(
+            select(batch_runs.c.domain, func.max(batch_runs.c.reconciled_at))
+            .where(batch_runs.c.status.in_(["RECONCILED", "RECONCILED_WITH_EXCEPTIONS"]))
+            .group_by(batch_runs.c.domain))).all())
         depth = await queue.depth(conn)
         runs = (await conn.execute(runs_query)).mappings().all()
     await db.dispose()
 
-    print("Delta tokens (provider: committed / pending batch):")
-    for row in token_rows:
-        print(f"  {row['provider']:<28} {row['committed_token'] or '(none)':<16} {row['pending_batch_id'] or '-'}")
-    if not token_rows:
-        print("  (no run yet)")
+    print("Extraction schedule and delta tokens:")
+    print(f"  {'source':<13} {'schedule':<42} {'next run (IST)':<16} {'committed token':<16} pending batch")
+    tokens = {row["provider"]: row for row in token_rows}
+    now = utcnow()
+    for provider, (name, schedule) in _schedules().items():
+        row = tokens.get(provider) or {}
+        if not row.get("last_run_at") or row["last_run_at"] < schedule.slot_start(now):
+            next_run = "due now"  # has not run in the current slot: runs on the next worker poll
+        else:
+            next_run = f"{schedule.next_start(now):%d %b %H:%M}"
+        print(f"  {name:<13} {schedule.describe():<42} {next_run:<16} "
+              f"{row.get('committed_token') or '(none)':<16} {row.get('pending_batch_id') or '-'}")
+    if not get_settings().extract_schedule:
+        print("  (EXTRACT_SCHEDULE is off: sources run whenever the ODP interval allows)")
+
+    print("\nFreshness (last reconciled batch per domain vs its tier SLA):")
+    sla_by_tier = FRESHNESS_SLA_SECONDS
+    for name, tier in sorted(metrics_domain_tiers().items(), key=lambda item: item[1]):
+        last = freshness.get(name)
+        if last is None:
+            verdict, age = "NO DATA", "-"
+        else:
+            seconds = (now - last).total_seconds()
+            verdict = "OK" if seconds <= sla_by_tier[tier] else "LATE"
+            age = f"{int(seconds // 3600)}h {int(seconds % 3600 // 60):02d}m"
+        print(f"  {name:<13} Tier {tier}  SLA {sla_by_tier[tier] // 60:>5} min  age {age:>9}  {verdict}")
     print("\nQueue (topic / status / messages):")
     for (topic, status), count in sorted(depth.items()):
         print(f"  {topic:<22} {status:<11} {count}")
@@ -538,15 +576,15 @@ def _build_parser() -> argparse.ArgumentParser:
                                               "in this process")
     command.add_argument("--sources", help="comma list of names or ids; default all 12")
     command.add_argument("--ignore-interval", action="store_true",
-                         help="skip the 30-minute ODP interval check (demo)")
+                         help="on-demand run: skip the schedule slots and the 30-minute ODP interval (demo)")
 
     command = sub.add_parser("run-domains", help="shortcut: run-once for the 11 non-GL domains only")
     command.add_argument("--domains", help="comma list (ap,ar,costcentre,profitcentre,matledger,po,so,"
                                            "fixedasset,bank,budget,inventory); default all")
-    command.add_argument("--ignore-interval", action="store_true", help="skip the 30-minute ODP interval check")
+    command.add_argument("--ignore-interval", action="store_true", help="on-demand run: skip the schedule slots and the ODP interval")
 
     command = sub.add_parser("extract", help="run only the extractor once (mock SAP -> sap.raw.gl.v1)")
-    command.add_argument("--ignore-interval", action="store_true", help="skip the ODP interval check")
+    command.add_argument("--ignore-interval", action="store_true", help="on-demand run: skip the schedule slot and the ODP interval")
 
     sub.add_parser("transform",
                    help="run only the transformer once (sap.raw.gl.v1 -> finsight.ready.gl.v1 / beq / dlq)")
