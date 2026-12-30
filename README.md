@@ -122,7 +122,7 @@ The end-to-end tests create their own databases (`fde_sap_test`, `fde_finsight_t
 
 ### Monitoring (optional)
 
-Download Prometheus and Grafana for Windows (zip files, no installer needed), then run `prometheus.exe --config.file=monitoring\prometheus.local.yml`, add `http://localhost:9090` as a data source in Grafana and import `monitoring/grafana_dashboard_integration_overview.json`. The workers expose `/metrics` on ports 9101-9104 with the D6 metric names.
+Download Prometheus and Grafana for Windows (zip files, no installer needed), then run `prometheus.exe --config.file=monitoring\prometheus.local.yml`, add `http://localhost:9090` as a data source in Grafana and import `monitoring/grafana_dashboard_integration_overview.json`. The workers expose `/metrics` on ports 9101-9104 (GL) and 9105 (the other 11 domains) with the D6 metric names.
 
 ### Simulation scope
 

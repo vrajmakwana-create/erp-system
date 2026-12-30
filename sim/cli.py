@@ -270,35 +270,78 @@ async def cmd_run_domains(args) -> None:
     await _run_domains_once(args, names)
 
 
+async def _domain_stage(args, stage: str) -> None:
+    """Run one stage (extract, transform, load or reconcile) for the non-GL sources in --sources."""
+    from sim.domains import extract, load, reconcile, transform
+    from sim.domains.pipeline import SERVICE, Clients, by_priority, drain
+    from sim.domains.registry import DOMAINS
+
+    names = [name for name in _selected_sources(getattr(args, "sources", None)) if name != "gl"]
+    if not names:
+        return
+    settings = _extract_settings(args) if stage == "extract" else get_settings()
+    runtime = Runtime(SERVICE, settings=settings)
+    clients = Clients(runtime)
+    try:
+        for domain in by_priority(DOMAINS[name] for name in names):
+            if stage == "extract":
+                result = await extract.run_once(runtime, clients.sap, domain)
+            elif stage == "transform":
+                result = {"processed": await drain(transform.run_once, runtime, domain)}
+            elif stage == "load":
+                result = {"finished": await drain(lambda: load.run_once(runtime, clients.finsight, domain))}
+            else:
+                result = {"reconciled": await reconcile.run_once(runtime, clients.admin_finsight, domain)}
+            print(f"{domain.source_id} {domain.name:<13} {json.dumps(result, default=str)}")
+    finally:
+        await clients.close()
+        await runtime.close()
+
+
 async def cmd_extract(args) -> None:
-    """Run only the SAP Extraction Agent once (needs mock SAP, not FinSight)."""
+    """Run only the extraction once for all 12 sources (or --sources). Needs mock SAP, not FinSight."""
     from sim.extractor.worker import SapClient, run_once as extract
 
-    runtime = Runtime("sap-extraction-agent", settings=_extract_settings(args))
-    sap = SapClient(runtime)
-    try:
-        _print(await extract(runtime, sap))
-    finally:
-        await sap.close()
-        await runtime.close()
+    if "gl" in _selected_sources(args.sources):
+        runtime = Runtime("sap-extraction-agent", settings=_extract_settings(args))
+        sap = SapClient(runtime)
+        try:
+            print("SRC-001 gl           ", json.dumps(await extract(runtime, sap), default=str))
+        finally:
+            await sap.close()
+            await runtime.close()
+    await _domain_stage(args, "extract")
 
 
 async def cmd_transform(args) -> None:
-    """Run only the Transformation Engine until sap.raw.gl.v1 is empty (needs only the database)."""
+    """Run only the transformation until the raw topics of all 12 sources (or --sources) are empty."""
     from sim.transformer.worker import drain as transform_drain
 
-    runtime = Runtime("transformation-engine")
-    try:
-        processed = await transform_drain(runtime)
-        async with runtime.engine.connect() as conn:
-            depth = await queue.depth(conn)
-        print(json.dumps({"processed": processed, "queue": _queue_summary(depth)}, indent=2))
-    finally:
-        await runtime.close()
+    if "gl" in _selected_sources(args.sources):
+        runtime = Runtime("transformation-engine")
+        try:
+            print("SRC-001 gl           ", json.dumps({"processed": await transform_drain(runtime)}))
+        finally:
+            await runtime.close()
+    await _domain_stage(args, "transform")
 
 
 async def cmd_load(args) -> None:
-    """Run only the FinSight Loader until finsight.ready.gl.v1 is empty (needs mock FinSight)."""
+    """Run only the loading until the ready topics of all 12 sources (or --sources) are empty."""
+    if "gl" in _selected_sources(args.sources):
+        await _load_gl()
+    await _domain_stage(args, "load")
+
+
+async def cmd_reconcile(args) -> None:
+    """Run only the reconciliation once for all 12 sources (or --sources)."""
+    if "gl" in _selected_sources(args.sources):
+        await _reconcile_gl()
+    await _domain_stage(args, "reconcile")
+
+
+async def _load_gl() -> None:
+    """Run the GL loader until finsight.ready.gl.v1 is empty (needs mock FinSight)."""
     from sim.loader.client import FinSightClient
     from sim.loader.worker import drain as load_drain
 
@@ -326,8 +369,8 @@ async def cmd_load(args) -> None:
         await runtime.close()
 
 
-async def cmd_reconcile(args) -> None:
-    """Run only the Reconciliation Service once (needs mock SAP and mock FinSight)."""
+async def _reconcile_gl() -> None:
+    """Run the GL Reconciliation Service once (needs mock SAP and mock FinSight)."""
     from sim.reconciler.worker import make_clients, run_once as reconcile
 
     runtime = Runtime("reconciliation-service")
@@ -336,10 +379,12 @@ async def cmd_reconcile(args) -> None:
         reconciled = await reconcile(runtime, sap, finsight)
         latest_query = (
             select(batch_runs.c.batch_id, batch_runs.c.status)
+            .where(batch_runs.c.domain == "gl")
             .order_by(batch_runs.c.extract_started_at.desc())
             .limit(5)
         )
-        token_query = select(delta_tokens.c.committed_token, delta_tokens.c.pending_batch_id)
+        token_query = (select(delta_tokens.c.committed_token, delta_tokens.c.pending_batch_id)
+                       .where(delta_tokens.c.provider == "ZI_JOURNALENTRYITEM_ODP"))
         async with runtime.engine.connect() as conn:
             latest = (await conn.execute(latest_query)).all()
             token_row = (await conn.execute(token_query)).first()
@@ -583,13 +628,16 @@ def _build_parser() -> argparse.ArgumentParser:
                                            "fixedasset,bank,budget,inventory); default all")
     command.add_argument("--ignore-interval", action="store_true", help="on-demand run: skip the schedule slots and the ODP interval")
 
-    command = sub.add_parser("extract", help="run only the extractor once (mock SAP -> sap.raw.gl.v1)")
+    command = sub.add_parser("extract", help="run only the extraction once (mock SAP -> sap.raw.<domain>.v1)")
     command.add_argument("--ignore-interval", action="store_true", help="on-demand run: skip the schedule slot and the ODP interval")
+    command.add_argument("--sources", help="comma list of names or ids; default all 12")
 
-    sub.add_parser("transform",
-                   help="run only the transformer once (sap.raw.gl.v1 -> finsight.ready.gl.v1 / beq / dlq)")
-    sub.add_parser("load", help="run only the loader once (finsight.ready.gl.v1 -> FinSight)")
-    sub.add_parser("reconcile", help="run only the reconciler once (compare SAP and FinSight, commit token)")
+    for name, text_help in (
+            ("transform", "run only the transformation (sap.raw.<domain>.v1 -> finsight.ready.<domain>.v1 / beq / dlq)"),
+            ("load", "run only the loading (finsight.ready.<domain>.v1 -> FinSight)"),
+            ("reconcile", "run only the reconciliation (compare SAP and FinSight, commit the delta token)")):
+        command = sub.add_parser(name, help=text_help)
+        command.add_argument("--sources", help="comma list of names or ids; default all 12")
 
     command = sub.add_parser("status", help="delta token, queue depth, batches, mock stats")
     command.add_argument("--limit", type=int, default=10)

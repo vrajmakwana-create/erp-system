@@ -130,3 +130,4 @@ Add the calendar date to each heading when you commit that day's work.
 
 ## One terminal window
 - `run_all.ps1` opens all 7 services as tabs of one Windows Terminal window (`wt.exe`) instead of 7 PowerShell windows. `-Windows` keeps the old behaviour and is used automatically when `wt.exe` is missing; `-DryRun` prints what would start. Each tab writes its process id to `.run\<name>.pid`, which `stop_all.ps1` uses (it still understands the old `.pids` file).
+- The single-stage commands `sim.cli extract`, `transform`, `load` and `reconcile` now cover all 12 sources (they were GL only) and take `--sources`. A source that is skipped by its schedule now logs why and when it runs next (`extract.run.waiting`).

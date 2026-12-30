@@ -285,6 +285,9 @@ async def run_once(runtime: Runtime, sap: SapClient, now: datetime | None = None
     now = now or utcnow()
     token_row, skipped = await _claim_run(runtime, now)
     if skipped:
+        from sim.domains.extract import log_skip  # imported here to avoid an import cycle
+
+        log_skip(runtime, "gl", PROVIDER_GL, skipped, GL_SCHEDULE, now)
         return skipped
 
     correlation_id = str(uuid.uuid4())

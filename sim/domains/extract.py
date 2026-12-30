@@ -112,11 +112,44 @@ async def _new_batch_id(conn, domain: Domain, now: datetime) -> str:
     return f"BATCH-{domain.prefix}-{to_ist(now):%Y%m%d%H%M}-{sequence % 500:03d}"
 
 
+_last_skip: dict[str, tuple] = {}  # provider -> (reason, next run) last logged, so a waiting source logs once
+
+
+def skip_message(reason: str, schedule, now: datetime, interval_minutes: float) -> str:
+    """Readable reason why a source did not run now, with when it runs next."""
+    if reason == "waiting_for_slot":
+        return f"waiting for its next slot at {schedule.next_start(now):%H:%M} IST ({schedule.describe()})"
+    if reason.startswith("waiting_for_"):
+        return f"waiting until {reason.removeprefix('waiting_for_')} has run and reconciled today"
+    return {
+        "batch_window": "SAP batch window 01:00-04:30 IST",
+        "catchup_grace": "catch-up starts at 04:45 IST",
+        "sap_maintenance": "SAP maintenance window",
+        "odp_min_interval": f"ODP minimum interval of {interval_minutes:g} min since the last pull",
+        "batch_in_flight": "previous batch not reconciled yet",
+    }.get(reason, reason)
+
+
+def log_skip(runtime: Runtime, name: str, provider: str, skipped: dict, schedule, now: datetime) -> None:
+    """Log why a source is skipped, once per change of reason or next run (the worker polls every 5 s)."""
+    reason = skipped["reason"]
+    message = skip_message(reason, schedule, now, runtime.settings.extract_interval_minutes)
+    if _last_skip.get(provider) == (reason, message):
+        return
+    _last_skip[provider] = (reason, message)
+    runtime.log.info("extract.run.waiting", f"{name}: not extracting now, {message}", domain=name)
+
+
+def _log_skip(runtime: Runtime, domain: Domain, skipped: dict, now: datetime) -> None:
+    log_skip(runtime, domain.name, domain.provider, skipped, domain.schedule, now)
+
+
 async def run_once(runtime: Runtime, sap: SapClient, domain: Domain, now: datetime | None = None) -> dict:
     """Run one extraction of `domain`. Returns a summary with "status" SKIPPED, FAILED, EMPTY or EXTRACTED."""
     now = now or utcnow()
     token_row, skipped = await _claim_run(runtime, domain, now)
     if skipped:
+        _log_skip(runtime, domain, skipped, now)
         return skipped
     correlation_id = str(uuid.uuid4())
     started_at, started = utcnow(), time.perf_counter()
@@ -135,6 +168,8 @@ async def run_once(runtime: Runtime, sap: SapClient, domain: Domain, now: dateti
             await conn.execute(update(delta_tokens).where(delta_tokens.c.provider == domain.provider)
                                .values(committed_token=new_token if domain.delta else None))
         metrics.odp_last_delta_ts.labels(domain.name, domain.provider).set(time.time())
+        runtime.log.info("extract.run.empty", f"{domain.name}: no changes in SAP since token {from_token}",
+                         domain=domain.name, correlation_id=correlation_id, record_count=0)
         return {"status": "EMPTY", "token": new_token}
 
     extracted_at = utcnow().isoformat().replace("+00:00", "Z")
