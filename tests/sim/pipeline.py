@@ -1,8 +1,14 @@
-"""Test helper: drives the real workers in-process against the in-process mocks."""
+"""Test helper that runs the real pipeline workers in this process against the in-process mocks.
+
+Each test creates a Pipeline, calls generate() to post SAP documents, drives the stages
+(extract, transform, load, reconcile or cycle for all four) and then inspects the databases,
+queues and captured JSON logs.
+"""
 from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 
 import httpx
 from sqlalchemy import select, text
@@ -20,71 +26,101 @@ from sim.transformer.worker import drain as transform_drain
 
 
 class Pipeline:
+    """All pipeline stages sharing one runtime, plus admin clients for the two mocks.
+
+    Keyword arguments override settings fields, e.g. Pipeline(sap_package_size=5).
+    """
+
     def __init__(self, **overrides) -> None:
-        s = get_settings()
+        settings = get_settings()
         if overrides:
-            s = s.model_copy(update=overrides)
-        self.settings = s
+            settings = settings.model_copy(update=overrides)
+        self.settings = settings
         self.logs = io.StringIO()
-        self.rt = Runtime("sap-extraction-agent", settings=s, log=JsonLogger("sap-extraction-agent", self.logs))
-        self.sap = SapClient(self.rt)
-        self.fs = FinSightClient(self.rt)
-        self.rsap, self.rfs = make_clients(self.rt)
-        self.admin_sap = httpx.AsyncClient(base_url=s.sap_base_url, timeout=60)
-        self.admin_fs = httpx.AsyncClient(base_url=s.finsight_base_url, timeout=60)
-        self.fs_db = make_engine(s.finsight_db_url, 2)
+        logger = JsonLogger("sap-extraction-agent", self.logs)
+        self.runtime = Runtime("sap-extraction-agent", settings=settings, log=logger)
+        self.sap = SapClient(self.runtime)
+        self.finsight = FinSightClient(self.runtime)
+        self.recon_sap, self.recon_finsight = make_clients(self.runtime)
+        self.admin_sap = httpx.AsyncClient(base_url=settings.sap_base_url, timeout=60)
+        self.admin_fs = httpx.AsyncClient(base_url=settings.finsight_base_url, timeout=60)
+        self.finsight_db = make_engine(settings.finsight_db_url, 2)
 
     async def close(self) -> None:
-        for c in (self.sap, self.fs):
-            await c.close()
-        for c in (self.rsap, self.rfs, self.admin_sap, self.admin_fs):
-            await c.aclose()
-        await self.fs_db.dispose()
-        await self.rt.close()
+        for client in (self.sap, self.finsight):
+            await client.close()
+        for client in (self.recon_sap, self.recon_finsight, self.admin_sap, self.admin_fs):
+            await client.aclose()
+        await self.finsight_db.dispose()
+        await self.runtime.close()
 
-    # ---- driving the pipeline
+    # Driving the pipeline
+
     async def generate(self, **body) -> dict:
-        r = await self.admin_sap.post("/admin/generate", json=body)
-        r.raise_for_status()
-        return r.json()
+        response = await self.admin_sap.post("/admin/generate", json=body)
+        response.raise_for_status()
+        return response.json()
 
     async def extract(self, now=None) -> dict:
-        return await extract(self.rt, self.sap, now=now)
+        return await extract(self.runtime, self.sap, now=now)
 
     async def transform(self) -> int:
-        return await transform_drain(self.rt)
+        return await transform_drain(self.runtime)
 
     async def load(self) -> int:
-        return await load_drain(self.rt, self.fs)
+        return await load_drain(self.runtime, self.finsight)
 
     async def reconcile(self) -> int:
-        return await reconcile(self.rt, self.rsap, self.rfs)
+        return await reconcile(self.runtime, self.recon_sap, self.recon_finsight)
 
     async def cycle(self) -> dict:
-        res = await self.extract()
+        """Run all four stages once and return the extraction result."""
+        result = await self.extract()
         await self.transform()
         await self.load()
         await self.reconcile()
-        return res
+        return result
 
-    # ---- inspection
+    # Inspection
+
     async def batch(self, batch_id: str) -> dict:
-        async with self.rt.engine.connect() as conn:
-            return dict((await conn.execute(select(batch_runs).where(batch_runs.c.batch_id == batch_id))).mappings().one())
+        """The batch_runs row plus the reconciliation report the reconciler wrote to disk (if any)."""
+        async with self.runtime.engine.connect() as conn:
+            query = select(batch_runs).where(batch_runs.c.batch_id == batch_id)
+            batch = dict((await conn.execute(query)).mappings().one())
+        report_file = Path(self.settings.reports_dir) / f"{batch_id}.json"
+        if report_file.exists():
+            batch["report"] = json.loads(report_file.read_text(encoding="utf-8"))
+        else:
+            batch["report"] = None
+        return batch
 
     async def token(self) -> dict:
-        async with self.rt.engine.connect() as conn:
+        async with self.runtime.engine.connect() as conn:
             row = (await conn.execute(select(delta_tokens))).mappings().first()
             return dict(row) if row else {}
 
     async def queue(self, topic: str, status: str | None = None) -> list[dict]:
-        q = "SELECT * FROM message_queue WHERE topic = :t" + (" AND status = :s" if status else "") + " ORDER BY id"
-        async with self.rt.engine.connect() as conn:
-            return [dict(r) for r in (await conn.execute(text(q), {"t": topic, "s": status})).mappings()]
+        query = "SELECT * FROM message_queue WHERE topic = :t"
+        if status:
+            query += " AND status = :s"
+        query += " ORDER BY id"
+        async with self.runtime.engine.connect() as conn:
+            result = await conn.execute(text(query), {"t": topic, "s": status})
+            return [dict(row) for row in result.mappings()]
 
     async def fs_lines(self) -> list[dict]:
-        async with self.fs_db.connect() as conn:
-            return [dict(r) for r in (await conn.execute(text("SELECT * FROM journal_entries ORDER BY line_item_id"))).mappings()]
+        """Journal entry lines stored in FinSight (domain 'gl' of domain_records), one dict per line."""
+        query = text(
+            """
+            SELECT finsight_record_id, tenant_id, business_key AS line_item_id,
+                   payload->>'documentId' AS document_id, payload->>'debitCreditIndicator' AS debit_credit,
+                   (payload->>'amountLC')::numeric(17, 2) AS amount_lc, payload->>'postingDate' AS posting_date,
+                   idempotency_key, payload_hash, extraction_batch_id, finsight_batch_id, payload, version
+              FROM domain_records WHERE domain = 'gl' ORDER BY business_key
+            """)
+        async with self.finsight_db.connect() as conn:
+            return [dict(row) for row in (await conn.execute(query)).mappings()]
 
     async def sap_stats(self) -> dict:
         return (await self.admin_sap.get("/admin/stats")).json()

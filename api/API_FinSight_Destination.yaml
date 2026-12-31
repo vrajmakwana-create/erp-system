@@ -2696,6 +2696,144 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /tenants/{tenantId}/journal-entries:
+    get:
+      tags:
+      - Batches
+      summary: SUP-04 List the latest journal entry lines of a tenant (no batch ID needed)
+      description: 'Returns the current version of each journal entry line stored for the tenant, most recently
+        received first (ordered by the `receivedAt` of the batch that last wrote the line). Cursor-based
+        pagination: follow `pagination.nextCursor` until `hasMore` is false. Each line carries `batchId` and
+        `extractionBatchId` so it can still be traced to its batch.'
+      operationId: sup04ListLatestJournalEntries
+      x-endpoint-id: SUP-04
+      security:
+      - finsightOAuth2:
+        - finsight.batches.read
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/Since'
+      - name: postingDate
+        in: query
+        required: false
+        description: Only lines with this posting date.
+        schema:
+          type: string
+          format: date
+        example: '2026-12-27'
+      - name: documentId
+        in: query
+        required: false
+        description: Only lines of this document.
+        schema:
+          type: string
+        example: MC01-2026-100000007
+      - $ref: '#/components/parameters/Cursor'
+      - name: limit
+        in: query
+        required: false
+        description: Page size (default 50, max 500).
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 50
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of journal entry lines, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JournalEntryLinePage'
+              example:
+                tenantId: TNT-MER-MC01-SBX
+                data:
+                - finsightRecordId: fsr_eb326be2e077c9db
+                  lineItemId: MC01-2026-100000007-001
+                  documentId: MC01-2026-100000007
+                  debitCreditIndicator: DEBIT
+                  amountLC: '29294.54'
+                  postingDate: '2026-12-27'
+                  version: 1
+                  batchId: BATCH-GL-202612280913-501
+                  finsightBatchId: fsb_E422D15F13AF
+                  extractionBatchId: BATCH-GL-202612280910-001
+                  receivedAt: '2026-12-28T03:43:02.231345Z'
+                  journalEntry: {}
+                pagination:
+                  limit: 1
+                  hasMore: true
+                  nextCursor: MjAyNi0xMi0yOFQwMzo0MzowMi4yMzEzNDVafGZzcl9lYjMyNmJlMmUwNzdjOWRi
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /tenants/{tenantId}/batches:
+    get:
+      tags:
+      - Batches
+      summary: SUP-05 List the latest batches of a tenant
+      description: 'Returns the tenant''s batches, most recently received first, with links to SUP-02 and SUP-03.
+        Cursor-based pagination: follow `pagination.nextCursor` until `hasMore` is false.'
+      operationId: sup05ListLatestBatches
+      x-endpoint-id: SUP-05
+      security:
+      - finsightOAuth2:
+        - finsight.batches.read
+      parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - name: status
+        in: query
+        required: false
+        description: Only batches with this status.
+        schema:
+          type: string
+          enum:
+          - ACCEPTED
+          - PROCESSING
+          - COMPLETED
+          - COMPLETED_WITH_ERRORS
+          - FAILED
+      - $ref: '#/components/parameters/Since'
+      - $ref: '#/components/parameters/Cursor'
+      - name: limit
+        in: query
+        required: false
+        description: Page size (default 20, max 200).
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 20
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Page of batches, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchSummaryPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 components:
   securitySchemes:
     finsightOAuth2:
@@ -2717,7 +2855,7 @@ components:
             finsight.treasury.write: Create bank transactions (DST-010)
             finsight.planning.write: Create budget vs actual values (DST-011)
             finsight.inventory.write: Create material valuations and inventory positions (DST-006, DST-012)
-            finsight.batches.read: Read batch status, record results (SUP-02, SUP-03)
+            finsight.batches.read: Read batch status, record results and latest data (SUP-02 to SUP-05)
     finsightClientBasic:
       type: http
       scheme: basic
@@ -2845,6 +2983,15 @@ components:
         maximum: 500
         default: 100
       example: 100
+    Since:
+      name: since
+      in: query
+      required: false
+      description: Only items received after this time (ISO 8601, UTC).
+      schema:
+        type: string
+        format: date-time
+      example: '2026-12-28T00:00:00Z'
     RecordStatusFilter:
       name: status
       in: query
@@ -3686,6 +3833,107 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RecordResult'
+        pagination:
+          $ref: '#/components/schemas/CursorPagination'
+    JournalEntryLine:
+      type: object
+      required:
+      - finsightRecordId
+      - lineItemId
+      - documentId
+      - batchId
+      - receivedAt
+      properties:
+        finsightRecordId:
+          type: string
+        lineItemId:
+          type: string
+        documentId:
+          type: string
+        debitCreditIndicator:
+          type: string
+        amountLC:
+          type: string
+          description: Decimal amount in local currency, as a string.
+        postingDate:
+          type: string
+          format: date
+        version:
+          type: integer
+          description: Starts at 1, incremented on every UPDATED write.
+        batchId:
+          type: string
+          description: Load batch that last wrote this line.
+        finsightBatchId:
+          type: string
+        extractionBatchId:
+          type: string
+        receivedAt:
+          type: string
+          format: date-time
+        journalEntry:
+          type: object
+          description: The stored journal entry payload (see JournalEntry).
+    JournalEntryLinePage:
+      type: object
+      required:
+      - tenantId
+      - data
+      - pagination
+      properties:
+        tenantId:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/JournalEntryLine'
+        pagination:
+          $ref: '#/components/schemas/CursorPagination'
+    BatchSummary:
+      type: object
+      required:
+      - batchId
+      - finsightBatchId
+      - domain
+      - status
+      - receivedAt
+      properties:
+        batchId:
+          type: string
+        finsightBatchId:
+          type: string
+        domain:
+          type: string
+        status:
+          type: string
+        counts:
+          $ref: '#/components/schemas/BatchCounts'
+        receivedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+        statusUrl:
+          type: string
+          format: uri
+        recordsUrl:
+          type: string
+          format: uri
+    BatchSummaryPage:
+      type: object
+      required:
+      - tenantId
+      - data
+      - pagination
+      properties:
+        tenantId:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchSummary'
         pagination:
           $ref: '#/components/schemas/CursorPagination'
     CursorPagination:

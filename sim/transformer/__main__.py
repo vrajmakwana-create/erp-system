@@ -1,4 +1,7 @@
-"""python -m sim.transformer : Transformation Engine loop (metrics on :9102)."""
+"""Entry point for `python -m sim.transformer`: runs the Transformation Engine in a loop.
+
+Prometheus metrics are served on port 9102.
+"""
 import asyncio
 
 from sim.common import metrics
@@ -8,16 +11,17 @@ from sim.transformer.worker import SERVICE, run_once
 
 async def main() -> None:
     metrics.serve(9102)
-    rt = Runtime(SERVICE)
-    rt.log.info("service.process.started", "transformer started")
+    runtime = Runtime(SERVICE)
+    runtime.log.info("service.process.started", "transformer started")
 
-    async def step(rt: Runtime) -> bool:
-        return await run_once(rt) > 0
+    async def step(runtime: Runtime) -> bool:
+        # Busy while there were messages to process; then poll every second
+        return await run_once(runtime) > 0
 
     try:
-        await run_forever(step, rt, idle_seconds=1.0)
+        await run_forever(step, runtime, idle_seconds=1.0)
     finally:
-        await rt.close()
+        await runtime.close()
 
 
 if __name__ == "__main__":

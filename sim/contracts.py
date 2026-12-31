@@ -1,6 +1,9 @@
-"""Pydantic data contracts for DST-001 (journal entries). They mirror the JSON Schema components in
-api/API_FinSight_Destination.yaml: JournalEntry, Lineage, JournalEntryGst, RecordEnvelope, BatchRequest.
-Mock FinSight validates every request against them; the Transformation Engine validates its output."""
+"""Pydantic models of the FinSight journal entry batch API (the JSON we send to FinSight).
+
+They mirror the JSON Schema components in api/API_FinSight_Destination.yaml. Mock FinSight validates
+every request against them, and the transformer validates its own output with them. Field names are
+the JSON keys on the wire, which is why they are camelCase.
+"""
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -9,6 +12,7 @@ from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# Formats of ids, for example document "MC01-2025-100000123" and batch "BATCH-GL-202504011030-001"
 DOC_ID = r"^[A-Z0-9]{2,6}-\d{4}-\d{1,10}$"
 LINE_ID = r"^[A-Z0-9]{2,6}-\d{4}-\d{1,10}-\d{3,6}$"
 BATCH_ID = r"^BATCH-[A-Z]{2,3}-\d{12}-\d{3}$"
@@ -25,11 +29,15 @@ DocumentType = Literal[
 ]
 
 
-class _Strict(BaseModel):
+class _StrictModel(BaseModel):
+    """Base model that rejects unknown fields."""
+
     model_config = ConfigDict(extra="forbid")
 
 
-class Lineage(_Strict):
+class Lineage(_StrictModel):
+    """Where a journal entry line came from in SAP and which pipeline batch carried it."""
+
     sapDocumentNumber: str = Field(max_length=40)
     companyCode: Literal["MC01", "MC02", "MC03"]
     fiscalYear: Optional[str] = Field(pattern=r"^\d{4}$")
@@ -43,7 +51,9 @@ class Lineage(_Strict):
     extractedAt: Optional[datetime] = None
 
 
-class JournalEntryGst(_Strict):
+class JournalEntryGst(_StrictModel):
+    """GST breakdown of a line. isItcEligible means the GST paid can be claimed back."""
+
     taxCode: str = Field(max_length=2)
     taxableValue: NonNegAmount
     cgst: NonNegAmount
@@ -54,7 +64,9 @@ class JournalEntryGst(_Strict):
     isItcEligible: bool
 
 
-class JournalEntry(_Strict):
+class JournalEntry(_StrictModel):
+    """One journal entry line in FinSight format."""
+
     tenantId: str = Field(pattern=r"^TNT-MER-MC0[1-3](-SBX)?$")
     companyCode: Literal["MC01", "MC02", "MC03"]
     documentId: str = Field(pattern=DOC_ID, max_length=30)
@@ -90,13 +102,17 @@ class JournalEntry(_Strict):
     lineage: Lineage
 
 
-class JournalEntryRecord(_Strict):
+class JournalEntryRecord(_StrictModel):
+    """One record of a batch request: the entry plus what to do with it (UPSERT or DELETE)."""
+
     idempotencyKey: str = Field(pattern=r"^[a-f0-9]{64}$")
     changeType: Literal["UPSERT", "DELETE"]
     journalEntry: JournalEntry
 
 
-class JournalEntryBatchRequest(_Strict):
+class JournalEntryBatchRequest(_StrictModel):
+    """Body of one FinSight batch call (1 to 1000 records)."""
+
     batchId: str = Field(pattern=BATCH_ID)
     sourceSystem: Literal["S4H-MER-PRD", "S4H-MER-QAS", "S4H-MER-DEV"]
     domain: Literal["gl"]
